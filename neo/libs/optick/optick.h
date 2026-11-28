@@ -155,6 +155,9 @@ typedef void (VKAPI_PTR *PFN_vkDestroyEvent_)(VkDevice device, VkEvent event, co
 typedef void (VKAPI_PTR *PFN_vkDestroyFence_)(VkDevice device, VkFence fence, const VkAllocationCallbacks* pAllocator);
 typedef void (VKAPI_PTR *PFN_vkFreeCommandBuffers_)(VkDevice device, VkCommandPool commandPool, uint32_t commandBufferCount, const VkCommandBuffer* pCommandBuffers);
 typedef int32_t (VKAPI_PTR *PFN_vkGetPastPresentationTimingGOOGLE_)(VkDevice device, void* swapchain, uint32_t* pPresentationTimingCount, void* pPresentationTimings);
+typedef int32_t (VKAPI_PTR *PFN_vkGetPastPresentationTimingEXT_)(VkDevice device, const void* pPastPresentationTimingInfo, void* pPastPresentationTimingProperties);
+typedef int32_t (VKAPI_PTR *PFN_vkGetCalibratedTimestampsKHR_)(VkDevice device, uint32_t timestampCount, const void* pTimestampInfos, void* pTimestamps, uint64_t* pMaxDeviation);
+typedef int32_t (VKAPI_PTR *PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR_)(VkPhysicalDevice physicalDevice, uint32_t* pTimeDomainCount, void* pTimeDomains);
 
 #if OPTICK_VKAPI_PTR_DEFINED
 #undef VKAPI_PTR
@@ -196,6 +199,9 @@ namespace Optick
 		PFN_vkDestroyFence_ vkDestroyFence;
 		PFN_vkFreeCommandBuffers_ vkFreeCommandBuffers;
 		PFN_vkGetPastPresentationTimingGOOGLE_ vkGetPastPresentationTimingGOOGLE;
+		PFN_vkGetPastPresentationTimingEXT_ vkGetPastPresentationTimingEXT;
+		PFN_vkGetCalibratedTimestampsKHR_ vkGetCalibratedTimestampsKHR;
+		PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR_ vkGetPhysicalDeviceCalibrateableTimeDomainsKHR;
 	};
 
 	// Source: http://msdn.microsoft.com/en-us/library/system.windows.media.colors(v=vs.110).aspx

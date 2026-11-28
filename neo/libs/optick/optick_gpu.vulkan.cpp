@@ -63,6 +63,7 @@ namespace Optick
 		// VSync / Present Stats
 		uint64_t prevPresentTime;
 		uint32_t prevPresentID;
+		uint64_t refreshCount;
 
 	public:
 		GPUProfilerVulkan();
@@ -102,6 +103,7 @@ namespace Optick
 	{
 		prevPresentTime = 0;
 		prevPresentID = 0;
+		refreshCount = 60;
 	}
 
 	void GPUProfilerVulkan::InitDevice(VkInstance instance, VkDevice* devices, VkPhysicalDevice* physicalDevices, VkQueue* cmdQueues, uint32_t* cmdQueuesFamily, uint32_t nodeCount, const VulkanFunctions* functions)
@@ -142,6 +144,9 @@ namespace Optick
 				vkDestroyFence,
 				vkFreeCommandBuffers,
 				nullptr, // dynamically define vkGetPastPresentationTimingGOOGLE if VK_GOOGLE_display_timing extension available
+				nullptr, // dynamically define vkGetPastPresentationTimingEXT if VK_EXT_present_timing extension available
+				nullptr, // dynamically define vkGetCalibratedTimestampsKHR if VK_KHR_calibrated_timestamps available
+				nullptr, // dynamically define vkGetPhysicalDeviceCalibrateableTimeDomainsKHR if VK_KHR_calibrated_timestamps available
 			};
 #else
 			OPTICK_FAILED("Either set OPTICK_STATIC_VULKAN_FUNCTIONS = 1 or VulkanFunctions must be defined! Can't initialize GPU Profiler!");
@@ -155,6 +160,7 @@ namespace Optick
 			{
 				vkGetDeviceProcAddr_ = (PFN_vkGetDeviceProcAddr)(*vulkanFunctions.vkGetInstanceProcAddr)(instance, "vkGetDeviceProcAddr");
 				vulkanFunctions.vkGetPhysicalDeviceProperties = (PFN_vkGetPhysicalDeviceProperties_)(*vulkanFunctions.vkGetInstanceProcAddr)(instance, "vkGetPhysicalDeviceProperties");
+				vulkanFunctions.vkGetPhysicalDeviceCalibrateableTimeDomainsKHR = (PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR_)(*vulkanFunctions.vkGetInstanceProcAddr)(instance, "vkGetPhysicalDeviceCalibrateableTimeDomainsKHR");
 			}
 			else
 			{
@@ -215,6 +221,8 @@ namespace Optick
 				vulkanFunctions.vkDestroyFence = (PFN_vkDestroyFence_)vkGetDeviceProcAddr_(devices[i], "vkDestroyFence");
 				vulkanFunctions.vkFreeCommandBuffers = (PFN_vkFreeCommandBuffers_)vkGetDeviceProcAddr_(devices[i], "vkFreeCommandBuffers");
 				vulkanFunctions.vkGetPastPresentationTimingGOOGLE = (PFN_vkGetPastPresentationTimingGOOGLE_)vkGetDeviceProcAddr_(devices[i], "vkGetPastPresentationTimingGOOGLE");
+				vulkanFunctions.vkGetPastPresentationTimingEXT = (PFN_vkGetPastPresentationTimingEXT_)vkGetDeviceProcAddr_(devices[i], "vkGetPastPresentationTimingEXT");
+				vulkanFunctions.vkGetCalibratedTimestampsKHR = (PFN_vkGetCalibratedTimestampsKHR_)vkGetDeviceProcAddr_(devices[i], "vkGetCalibratedTimestampsKHR");
 			}
 #if OPTICK_STATIC_VULKAN_FUNCTIONS
 			else	// this condition can also run if vulkanFunctions are manually-defined via the "functions" parameter and vulkanFunctions.vkGetInstanceProcAddr == nullptr
@@ -229,6 +237,23 @@ namespace Optick
 
 				if (!vulkanFunctions.vkGetPastPresentationTimingGOOGLE) {
 					vulkanFunctions.vkGetPastPresentationTimingGOOGLE = (PFN_vkGetPastPresentationTimingGOOGLE_)vkGetDeviceProcAddr(devices[i], "vkGetPastPresentationTimingGOOGLE");
+				}
+
+				if (!vulkanFunctions.vkGetPastPresentationTimingEXT) {
+					vulkanFunctions.vkGetPastPresentationTimingEXT = (PFN_vkGetPastPresentationTimingEXT_)vkGetDeviceProcAddr(devices[i], "vkGetPastPresentationTimingEXT");
+				}
+
+				if (!vulkanFunctions.vkGetCalibratedTimestampsKHR) {
+					vulkanFunctions.vkGetCalibratedTimestampsKHR = (PFN_vkGetCalibratedTimestampsKHR_)vkGetDeviceProcAddr(devices[i], "vkGetCalibratedTimestampsKHR");
+				}
+
+				if (!vulkanFunctions.vkGetPhysicalDeviceCalibrateableTimeDomainsKHR) {
+					if (instance) {
+						vulkanFunctions.vkGetPhysicalDeviceCalibrateableTimeDomainsKHR = (PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR_)vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceCalibrateableTimeDomainsKHR");
+					}
+					else {
+						OPTICK_VERIFY(!vulkanFunctions.vkGetCalibratedTimestampsKHR, "VkInstance must be defined to use VulkanFunctions::vkGetPhysicalDeviceCalibrateableTimeDomainsKHR with VulkanFunctions::vkGetCalibratedTimestampsKHR",);
+					}
 				}
 			}
 #endif
@@ -317,7 +342,7 @@ namespace Optick
 			NodePayload& payload = *nodePayloads[currentNode];
 
 			uint32_t index = node.QueryTimestamp(outCpuTimestamp);
-			(*payload.vulkanFunctions.vkCmdWriteTimestamp)(commandBuffer, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, payload.queryPool, index);
+			(*payload.vulkanFunctions.vkCmdWriteTimestamp)(commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, payload.queryPool, index);
 		}
 	}
 
@@ -419,6 +444,7 @@ namespace Optick
 				currentFrame.queryIndexCount = queryEnd;
 				prevPresentTime = 0;
 				prevPresentID = 0;
+				refreshCount = 60;
 			}
 
 			// Preparing Next Frame
@@ -438,37 +464,136 @@ namespace Optick
 					ResolveTimestamps(currentNode, 0, finishIndex);
 				}
 
-				// SRS - Add Vulkan presentation / vsync timing if VK_GOOGLE_display_timing extension available
+				// SRS - Add Vulkan presentation / vsync timing if VK_GOOGLE_display_timing support available
 				if (payload.vulkanFunctions.vkGetPastPresentationTimingGOOGLE)
 				{
 					uint32_t queryPresentTimingCount = 0;
-					(*payload.vulkanFunctions.vkGetPastPresentationTimingGOOGLE)(device, swapChain, &queryPresentTimingCount, nullptr);
-					if (queryPresentTimingCount > 0)
+					VkResult res = (VkResult)(*payload.vulkanFunctions.vkGetPastPresentationTimingGOOGLE)(device, swapChain, &queryPresentTimingCount, nullptr);
+
+					if ((res == VK_SUCCESS || res == VK_INCOMPLETE) && queryPresentTimingCount > 0)
 					{
 						// Query Presentation Timing / VSync
-						vector<VkPastPresentationTimingGOOGLE> queryPresentTimings;
-						queryPresentTimings.resize(queryPresentTimingCount);
-						(*payload.vulkanFunctions.vkGetPastPresentationTimingGOOGLE)(device, swapChain, &queryPresentTimingCount, &queryPresentTimings[0]);
-						for (uint32_t presentIndex = 0; presentIndex < queryPresentTimingCount; presentIndex++)
+						std::vector<VkPastPresentationTimingGOOGLE> queryPresentTimings(queryPresentTimingCount);
+						res = (VkResult)(*payload.vulkanFunctions.vkGetPastPresentationTimingGOOGLE)(device, swapChain, &queryPresentTimingCount, queryPresentTimings.data());
+
+						if (res == VK_SUCCESS || res == VK_INCOMPLETE)
 						{
-							// Process Presentation Timing / VSync if swap image was actually presented (i.e. not dropped)
-							VkPastPresentationTimingGOOGLE presentTiming = queryPresentTimings[presentIndex];
-							if (presentTiming.actualPresentTime > prevPresentTime)
+							for (uint32_t presentIndex = 0; presentIndex < queryPresentTimingCount; presentIndex++)
 							{
-								EventData& data = AddVSyncEvent("Present");
-								data.start = prevPresentTime;
-								data.finish = presentTiming.actualPresentTime;
+								// Process Presentation Timing / VSync if swap image was actually presented (i.e. not dropped)
+								VkPastPresentationTimingGOOGLE presentTiming = queryPresentTimings[presentIndex];
+								if (presentTiming.actualPresentTime > prevPresentTime)
+								{
+									EventData& data = AddVSyncEvent("Present");
+									data.start = prevPresentTime;
+									data.finish = presentTiming.actualPresentTime;
 
-								TagData<uint32>& tag = AddVSyncTag();
-								tag.timestamp = prevPresentTime;
-								tag.data = prevPresentID;
+									TagData<uint32>& tag = AddVSyncTag();
+									tag.timestamp = prevPresentTime;
+									tag.data = prevPresentID;
 
-								prevPresentTime = presentTiming.actualPresentTime;
-								prevPresentID = presentTiming.presentID;
+									prevPresentTime = presentTiming.actualPresentTime;
+									prevPresentID = presentTiming.presentID;
+								}
 							}
 						}
 					}
 				}
+#if defined( VK_EXT_present_timing )
+				// SRS - If VK_GOOGLE_display_timing not available, check for newer VK_EXT_present_timing support
+				else if (payload.vulkanFunctions.vkGetPastPresentationTimingEXT && payload.vulkanFunctions.vkGetCalibratedTimestampsKHR)
+				{
+					const VkPastPresentationTimingInfoEXT pastPresentationTimingInfo = { VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT, nullptr, 0x0, swapChain };
+					VkPastPresentationTimingPropertiesEXT pastPresentationTimingProperties;
+					pastPresentationTimingProperties.sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT;
+					pastPresentationTimingProperties.pNext = nullptr;
+					pastPresentationTimingProperties.pPresentationTimings = nullptr;
+					VkResult res = (VkResult)(*payload.vulkanFunctions.vkGetPastPresentationTimingEXT)(device, &pastPresentationTimingInfo, &pastPresentationTimingProperties);
+
+					if ((res == VK_SUCCESS || res == VK_INCOMPLETE) && pastPresentationTimingProperties.presentationTimingCount > 0)
+					{
+						// Query Presentation Timing / VSync: *** Assumes only one (1) present stage has been specified for capture ***
+						std::vector<VkPastPresentationTimingEXT> queryPresentTimings(pastPresentationTimingProperties.presentationTimingCount);
+						std::vector<VkPresentStageTimeEXT> stageTimings(pastPresentationTimingProperties.presentationTimingCount);
+						for (uint32_t presentIndex = 0; presentIndex < pastPresentationTimingProperties.presentationTimingCount; presentIndex++)
+						{
+							queryPresentTimings[presentIndex].sType = VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT;
+							queryPresentTimings[presentIndex].presentStageCount = 1;
+							queryPresentTimings[presentIndex].pPresentStages = &stageTimings[presentIndex];
+						}
+						pastPresentationTimingProperties.pPresentationTimings = queryPresentTimings.data();
+						res = (VkResult)(*payload.vulkanFunctions.vkGetPastPresentationTimingEXT)(device, &pastPresentationTimingInfo, &pastPresentationTimingProperties);
+
+						if (res == VK_SUCCESS || res == VK_INCOMPLETE)
+						{
+#if defined(OPTICK_MSVC)
+							const VkTimeDomainKHR hostDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
+#else
+							const VkTimeDomainKHR hostDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+#endif
+							static uint64_t calibratedTimestamps[2] = { 0, 0 };
+							static uint64_t maxDeviation = 0;
+							static VkResult res2 = VK_SUCCESS;
+
+							// Refresh calibration if swapchain and host domains are different, and at least once every second at 60 fps
+							if (queryPresentTimings[0].timeDomain != hostDomain)
+							{
+								if (refreshCount % 60 == 0)
+								{
+									// Calibrate the swapchain present timing data to the required host time domain
+									VkSwapchainCalibratedTimestampInfoEXT swapchainCalibratedTimestampInfo = {};
+									swapchainCalibratedTimestampInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT;
+									swapchainCalibratedTimestampInfo.swapchain = swapChain;
+									swapchainCalibratedTimestampInfo.presentStage = queryPresentTimings[0].pPresentStages->stage;
+									swapchainCalibratedTimestampInfo.timeDomainId = queryPresentTimings[0].timeDomainId;
+
+									VkCalibratedTimestampInfoKHR calibratedTimestampInfo[2] = {};
+									calibratedTimestampInfo[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+									calibratedTimestampInfo[0].timeDomain = hostDomain;
+									calibratedTimestampInfo[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+									calibratedTimestampInfo[1].timeDomain = queryPresentTimings[0].timeDomain;
+									calibratedTimestampInfo[1].pNext = &swapchainCalibratedTimestampInfo;
+									res2 = (VkResult)(*payload.vulkanFunctions.vkGetCalibratedTimestampsKHR)(device, 2, &calibratedTimestampInfo, &calibratedTimestamps, &maxDeviation);
+								}
+								refreshCount ++;
+							}
+							// Reset calibration and result values if swapchain and host domains are the same
+							else
+							{
+								calibratedTimestamps[0] = 0;
+								calibratedTimestamps[1] = 0;
+								maxDeviation = 0;
+								res2 = VK_SUCCESS;
+							}
+
+							// Require a valid timestamp calibration from vkGetCalibratedTimestampsKHR() to calculate and write presentation timestamps
+							if (res2 == VK_SUCCESS)
+							{
+								for (uint32_t presentIndex = 0; presentIndex < pastPresentationTimingProperties.presentationTimingCount; presentIndex++)
+								{
+									// Process Presentation Timing / VSync if swap image was actually presented (i.e. not dropped)
+									VkPastPresentationTimingEXT presentTiming = queryPresentTimings[presentIndex];
+									int64_t deltaTime = (int64_t)presentTiming.pPresentStages->time - (int64_t)calibratedTimestamps[1];
+									uint64_t calibratedPresentTime = calibratedTimestamps[0] + deltaTime;
+									if (presentTiming.reportComplete == VK_TRUE && calibratedPresentTime > prevPresentTime)
+									{
+										EventData& data = AddVSyncEvent("Present");
+										data.start = prevPresentTime;
+										data.finish = calibratedPresentTime;
+
+										TagData<uint32>& tag = AddVSyncTag();
+										tag.timestamp = prevPresentTime;
+										tag.data = prevPresentID;
+
+										prevPresentTime = calibratedPresentTime;
+										prevPresentID = (uint32_t)presentTiming.presentId;
+									}
+								}
+							}
+						}
+					}
+				}
+#endif
 			}
 
 			nextFrame.queryIndexStart = queryEnd;
