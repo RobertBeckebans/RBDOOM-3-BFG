@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#define NO_SHLWAPI_STRFCNS
 #include <shlwapi.h>  // for PathMatchSpecW
 
 #include "../sys/sys_local.h"
