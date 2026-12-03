@@ -609,7 +609,75 @@ namespace Optick
 
 		NodePayload& payload = *nodePayloads[nodeIndex];
 		Frame& currentFrame = payload.frames[frameNumber % NUM_FRAMES_DELAY];
-		
+
+#if defined( VK_KHR_calibrated_timestamps )
+		// SRS - if VK_KHR_calibrated_timestamps support is available, use modern calibration method
+		if (payload.vulkanFunctions.vkGetCalibratedTimestampsKHR && payload.vulkanFunctions.vkGetPhysicalDeviceCalibrateableTimeDomainsKHR)
+		{
+			uint32_t domainCount = 0;
+			VkResult res = (VkResult)(*payload.vulkanFunctions.vkGetPhysicalDeviceCalibrateableTimeDomainsKHR)(payload.physicalDevice, &domainCount, nullptr);
+
+			if (res == VK_SUCCESS && domainCount > 0)
+			{
+				std::vector<VkTimeDomainKHR> timeDomains(domainCount);
+				res = (VkResult)(*payload.vulkanFunctions.vkGetPhysicalDeviceCalibrateableTimeDomainsKHR)(payload.physicalDevice, &domainCount, timeDomains.data());
+
+				if (res == VK_SUCCESS)
+				{
+#if defined(OPTICK_MSVC)
+					const VkTimeDomainKHR hostDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
+#else
+					const VkTimeDomainKHR hostDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+#endif
+					bool hasDeviceTimeDomain = false;
+					bool hasCalibratedHostDomain = false;
+					for (VkTimeDomainKHR domain : timeDomains)
+					{
+						if (domain == VK_TIME_DOMAIN_DEVICE_KHR)
+						{
+							hasDeviceTimeDomain = true;
+						}
+						else if (domain == hostDomain)
+						{
+							hasCalibratedHostDomain = true;
+						}
+					}
+
+					// SRS - get calibrated timestamps if supported by the physical device for the required time domains
+					if (hasDeviceTimeDomain && hasCalibratedHostDomain)
+					{
+						VkCalibratedTimestampInfoKHR calibratedTimestampInfo[2] = {};
+						calibratedTimestampInfo[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+						calibratedTimestampInfo[0].timeDomain = VK_TIME_DOMAIN_DEVICE_KHR;
+						calibratedTimestampInfo[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+						calibratedTimestampInfo[1].timeDomain = hostDomain;
+
+						uint64_t calibratedTimestamps[2] = { 0, 0 };
+						uint64_t maxDeviation = 0;
+
+						res = (VkResult)(*payload.vulkanFunctions.vkGetCalibratedTimestampsKHR)(payload.device, 2, &calibratedTimestampInfo, &calibratedTimestamps, &maxDeviation);
+
+						if (res == VK_SUCCESS)
+						{
+							VkPhysicalDeviceProperties deviceProperties;
+							(*payload.vulkanFunctions.vkGetPhysicalDeviceProperties)(payload.physicalDevice, &deviceProperties);
+							clock.frequencyGPU = (int64_t)(1000000000.0 / (double)deviceProperties.limits.timestampPeriod);
+							clock.frequencyCPU = GetHighPrecisionFrequency();
+							clock.timestampGPU = calibratedTimestamps[0];
+							clock.timestampCPU = calibratedTimestamps[1];
+
+							// SRS - Reset entire query pool to clear any leftover queries from previous run
+							(*payload.vulkanFunctions.vkResetQueryPool)(payload.device, payload.queryPool, 0, MAX_QUERIES_COUNT);
+
+							return clock;
+						}
+					}
+				}
+			}
+		}
+#endif
+
+		// SRS - if VK_KHR_calibrated_timestamps support is not available, use legacy calibration method
 		VkCommandBufferBeginInfo commandBufferBeginInfo;
 		commandBufferBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		commandBufferBeginInfo.pNext = 0;
@@ -619,11 +687,12 @@ namespace Optick
 		VkDevice Device = payload.device;
 		VkFence Fence = currentFrame.fence;
 
-		// SRS - Prepare and submit an empty command buffer to wait on app buffer completion
+		// SRS - Prepare and submit command buffer to reset query slot and wait on app buffer completion
 		(*payload.vulkanFunctions.vkWaitForFences)(Device, 1, &Fence, 1, (uint64_t)-1);
 		(*payload.vulkanFunctions.vkResetFences)(Device, 1, &Fence);
 		(*payload.vulkanFunctions.vkResetCommandBuffer)(CB, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
 		(*payload.vulkanFunctions.vkBeginCommandBuffer)(CB, &commandBufferBeginInfo);
+		(*payload.vulkanFunctions.vkCmdResetQueryPool)(CB, payload.queryPool, 0, 1);
 		(*payload.vulkanFunctions.vkEndCommandBuffer)(CB);
 
 		VkSubmitInfo submitInfo = {};
@@ -641,17 +710,24 @@ namespace Optick
 		(*payload.vulkanFunctions.vkWaitForFences)(Device, 1, &Fence, 1, (uint64_t)-1);
 		(*payload.vulkanFunctions.vkResetFences)(Device, 1, &Fence);
 		(*payload.vulkanFunctions.vkResetEvent)(Device, payload.event);
+		(*payload.vulkanFunctions.vkResetCommandBuffer)(CB, 0);
 		(*payload.vulkanFunctions.vkBeginCommandBuffer)(CB, &commandBufferBeginInfo);
-		(*payload.vulkanFunctions.vkCmdResetQueryPool)(CB, payload.queryPool, 0, 1);
-		(*payload.vulkanFunctions.vkCmdWaitEvents)(CB, 1, &payload.event, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, nullptr, 0, nullptr, 0, nullptr);
+		(*payload.vulkanFunctions.vkCmdWaitEvents)(CB, 1, &payload.event, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, nullptr, 0, nullptr, 0, nullptr);
 		(*payload.vulkanFunctions.vkCmdWriteTimestamp)(CB, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, payload.queryPool, 0);
 		(*payload.vulkanFunctions.vkEndCommandBuffer)(CB);
-		(*payload.vulkanFunctions.vkQueueSubmit)(payload.queue, 1, &submitInfo, Fence);
 
 		// SRS - Improve GPU to CPU clock offset calibration by using Vulkan events
 		// thanks to cdwfs for concept at https://gist.github.com/cdwfs/4222ca09cb259f8dd50f7f2cf7d09179
+		// Vulkan spec requires the host to signal the event before submitting a command buffer that waits on the event
 		(*payload.vulkanFunctions.vkSetEvent)(Device, payload.event);
-		clock.timestampCPU = GetHighPrecisionTime();
+
+		// SRS - Calculate the average of before and after CPU timestamps to estimate when the GPU timestamp is written
+		const int64_t cpuBefore = GetHighPrecisionTime();
+		(*payload.vulkanFunctions.vkQueueSubmit)(payload.queue, 1, &submitInfo, Fence);
+		const int64_t cpuAfter = GetHighPrecisionTime();
+		clock.timestampCPU = (cpuBefore + cpuAfter) / 2;
+
+		// SRS - Wait for command buffer to finish executing and retrieve the GPU clock synchronization timestamp
 		(*payload.vulkanFunctions.vkWaitForFences)(Device, 1, &Fence, 1, (uint64_t)-1);
 		(*payload.vulkanFunctions.vkResetFences)(Device, 1, &Fence);
 		clock.timestampGPU = 0;
@@ -659,11 +735,12 @@ namespace Optick
 
 		// SRS - Improve GPU to CPU clock frequency scaling by using floating point doubles
 		clock.frequencyCPU = GetHighPrecisionFrequency();
-		VkPhysicalDeviceProperties Properties;
-		(*payload.vulkanFunctions.vkGetPhysicalDeviceProperties)(payload.physicalDevice, &Properties);
-		clock.frequencyGPU = (int64_t)(1000000000.0 / (double)Properties.limits.timestampPeriod);
+		VkPhysicalDeviceProperties deviceProperties;
+		(*payload.vulkanFunctions.vkGetPhysicalDeviceProperties)(payload.physicalDevice, &deviceProperties);
+		clock.frequencyGPU = (int64_t)(1000000000.0 / (double)deviceProperties.limits.timestampPeriod);
 
 		// SRS - Reset entire query pool to clear clock sync query + any leftover queries from previous run
+		(*payload.vulkanFunctions.vkResetCommandBuffer)(CB, 0);
 		(*payload.vulkanFunctions.vkBeginCommandBuffer)(CB, &commandBufferBeginInfo);
 		(*payload.vulkanFunctions.vkCmdResetQueryPool)(CB, payload.queryPool, 0, MAX_QUERIES_COUNT);
 		(*payload.vulkanFunctions.vkEndCommandBuffer)(CB);
