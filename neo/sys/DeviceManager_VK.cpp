@@ -70,8 +70,7 @@ idCVar r_vkUsePushConstants( "r_vkUsePushConstants", "1", CVAR_RENDERER | CVAR_B
 // Define the Vulkan dynamic dispatcher - this needs to occur in exactly one cpp file in the program.
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
-#if defined(__APPLE__) && defined( USE_MoltenVK )
-#if MVK_VERSION >= MVK_MAKE_VERSION( 1, 2, 9 ) && USE_OPTICK
+#if USE_OPTICK
 static bool optickCapturing = false;
 
 // SRS - Optick callback function for notification of state changes
@@ -94,7 +93,6 @@ static bool optickStateChangedCallback( Optick::State::Type state )
 
 	return true;
 }
-#endif
 #endif
 
 class DeviceManager_VK : public DeviceManager
@@ -224,6 +222,7 @@ private:
 	{
 		// instance
 		{
+			VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
 			VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME
 		},
 		// layers
@@ -247,7 +246,9 @@ private:
 #endif
 			VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
 #endif
-			VK_EXT_SAMPLER_FILTER_MINMAX_EXTENSION_NAME,
+#if defined( VK_EXT_surface_maintenance1 )
+			VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
+#endif
 			VK_EXT_DEBUG_REPORT_EXTENSION_NAME
 		},
 		// layers
@@ -263,8 +264,16 @@ private:
 			VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
 			VK_NV_MESH_SHADER_EXTENSION_NAME,
 			VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME,
+			VK_EXT_SAMPLER_FILTER_MINMAX_EXTENSION_NAME,
 #if USE_OPTICK
 			VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME,
+#if defined( VK_KHR_calibrated_timestamps )
+			VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME,
+#if defined( VK_EXT_present_timing )
+			VK_EXT_PRESENT_TIMING_EXTENSION_NAME,
+			VK_KHR_PRESENT_ID_2_EXTENSION_NAME,
+#endif
+#endif
 #endif
 #if defined( VK_KHR_format_feature_flags2 )
 			VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME,
@@ -318,8 +327,8 @@ private:
 	nvrhi::DeviceHandle m_ValidationLayer;
 
 	//nvrhi::CommandListHandle m_BarrierCommandList;		// SRS - no longer needed
-	std::queue<vk::Semaphore> m_PresentSemaphoreQueue;
-	vk::Semaphore m_PresentSemaphore;
+	std::queue<vk::Semaphore> m_AcquireSemaphores;
+	std::vector<vk::Semaphore> m_PresentSemaphores;
 
 	nvrhi::EventQueryHandle m_FrameWaitQuery;
 
@@ -328,8 +337,14 @@ private:
 	bool enablePModeImmediate = false;		// r_swapInterval = 0 (defaults to eFifo if not available)
 	bool enablePModeFifoRelaxed = false;	// r_swapInterval = 1 (defaults to eFifo if not available)
 
-	// SRS - flag indicating support for presentation timing via VK_GOOGLE_display_timing extension
+	// SRS - flags indicating support for VK_GOOGLE_display_timing and VK_EXT_present_timing extensions
 	bool displayTimingEnabled = false;
+	bool presentTimingEnabled = false;
+
+#if defined( VK_EXT_present_timing )
+	vk::PresentStageFlagBitsEXT presentStageFlagBits;
+	uint64_t timeDomainId = 0;
+#endif
 
 	// SRS - slot for Vulkan device API version at runtime (initialize to Vulkan build version)
 	uint32_t m_DeviceApiVersion = VK_HEADER_VERSION_COMPLETE;
@@ -699,28 +714,8 @@ bool DeviceManager_VK::pickPhysicalDevice()
 		}
 
 		// check that this device supports our intended swap chain creation parameters
-		auto surfaceCaps = dev.getSurfaceCapabilitiesKHR( m_WindowSurface );
 		auto surfaceFmts = dev.getSurfaceFormatsKHR( m_WindowSurface );
 		auto surfacePModes = dev.getSurfacePresentModesKHR( m_WindowSurface );
-
-		// SRS/Ricardo Garcia rg3 - clamp swapChainBufferCount to the min/max capabilities of the surface
-		m_DeviceParams.swapChainBufferCount = Max( surfaceCaps.minImageCount, m_DeviceParams.swapChainBufferCount );
-		m_DeviceParams.swapChainBufferCount = surfaceCaps.maxImageCount > 0 ? Min( m_DeviceParams.swapChainBufferCount, surfaceCaps.maxImageCount ) : m_DeviceParams.swapChainBufferCount;
-
-		/* SRS - Don't check extent here since window manager surfaceCaps may restrict extent to something smaller than requested
-			   - Instead, check and clamp extent to window manager surfaceCaps during swap chain creation inside createSwapChain()
-		if( surfaceCaps.minImageExtent.width > requestedExtent.width ||
-				surfaceCaps.minImageExtent.height > requestedExtent.height ||
-				surfaceCaps.maxImageExtent.width < requestedExtent.width ||
-				surfaceCaps.maxImageExtent.height < requestedExtent.height )
-		{
-			errorStream << std::endl << "  - cannot support the requested swap chain size:";
-			errorStream << " requested " << requestedExtent.width << "x" << requestedExtent.height << ", ";
-			errorStream << " available " << surfaceCaps.minImageExtent.width << "x" << surfaceCaps.minImageExtent.height;
-			errorStream << " - " << surfaceCaps.maxImageExtent.width << "x" << surfaceCaps.maxImageExtent.height;
-			deviceIsGood = false;
-		}
-		*/
 
 		bool surfaceFormatPresent = false;
 		for( const vk::SurfaceFormatKHR& surfaceFmt : surfaceFmts )
@@ -886,6 +881,7 @@ bool DeviceManager_VK::createDevice()
 	bool rayQuerySupported = false;
 	bool meshletsSupported = false;
 	bool vrsSupported = false;
+	bool samplerMinmaxSupported = false;
 	bool sync2Supported = false;
 
 	common->Printf( "Enabled Vulkan device extensions:\n" );
@@ -918,6 +914,10 @@ bool DeviceManager_VK::createDevice()
 		{
 			vrsSupported = true;
 		}
+		else if( ext == VK_EXT_SAMPLER_FILTER_MINMAX_EXTENSION_NAME )
+		{
+			samplerMinmaxSupported = true;
+		}
 		else if( ext == VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME )
 		{
 			sync2Supported = true;
@@ -926,6 +926,12 @@ bool DeviceManager_VK::createDevice()
 		{
 			displayTimingEnabled = true;
 		}
+#if defined( VK_EXT_present_timing )
+		else if( ext == VK_EXT_PRESENT_TIMING_EXTENSION_NAME )
+		{
+			presentTimingEnabled = true;
+		}
+#endif
 	}
 
 	std::unordered_set<int> uniqueQueueFamilies =
@@ -979,6 +985,16 @@ bool DeviceManager_VK::createDevice()
 	auto sync2Features = vk::PhysicalDeviceSynchronization2FeaturesKHR()
 						 .setSynchronization2( true );
 
+#if defined( VK_EXT_present_timing )
+	auto presentTimingFeatures = vk::PhysicalDevicePresentTimingFeaturesEXT()
+								 .setPresentTiming( true )
+								 .setPresentAtAbsoluteTime( false )
+								 .setPresentAtRelativeTime( false );
+
+	auto presentId2Features = vk::PhysicalDevicePresentId2FeaturesKHR()
+							  .setPresentId2( true );
+#endif
+
 	void* pNext = nullptr;
 
 #define APPEND_EXTENSION(condition, desc) if (condition) { (desc).pNext = pNext; pNext = &(desc); }  // NOLINT(cppcoreguidelines-macro-usage)
@@ -997,6 +1013,10 @@ bool DeviceManager_VK::createDevice()
 	APPEND_EXTENSION( meshletsSupported, meshletFeatures )
 	APPEND_EXTENSION( vrsSupported, vrsFeatures )
 	APPEND_EXTENSION( sync2Supported, sync2Features )
+#if defined( VK_EXT_present_timing )
+	APPEND_EXTENSION( !displayTimingEnabled && presentTimingEnabled, presentTimingFeatures )
+	APPEND_EXTENSION( !displayTimingEnabled && presentTimingEnabled, presentId2Features )
+#endif
 #undef APPEND_EXTENSION
 
 	auto deviceFeatures = vk::PhysicalDeviceFeatures()
@@ -1018,6 +1038,7 @@ bool DeviceManager_VK::createDevice()
 							.setTimelineSemaphore( true )
 							.setShaderSampledImageArrayNonUniformIndexing( true )
 							.setBufferDeviceAddress( bufferAddressSupported )
+							.setSamplerFilterMinmax( samplerMinmaxSupported )
 #if USE_OPTICK
 							.setHostQueryReset( true )
 #endif
@@ -1209,6 +1230,9 @@ void DeviceManager_VK::destroySwapChain()
 
 	while( !m_SwapChainImages.empty() )
 	{
+		m_VulkanDevice.destroySemaphore( m_PresentSemaphores.back() );
+		m_PresentSemaphores.pop_back();
+
 		auto sci = m_SwapChainImages.back();
 		m_SwapChainImages.pop_back();
 		sci.rhiHandle = nullptr;
@@ -1228,13 +1252,6 @@ bool DeviceManager_VK::createSwapChain()
 		vk::Format( nvrhi::vulkan::convertFormat( m_DeviceParams.swapChainFormat ) ),
 		vk::ColorSpaceKHR::eSrgbNonlinear
 	};
-
-	// SRS - Clamp swap chain extent within the range supported by the device / window surface
-	auto surfaceCaps = m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface );
-	m_DeviceParams.backBufferWidth = idMath::ClampInt( surfaceCaps.minImageExtent.width, surfaceCaps.maxImageExtent.width, m_DeviceParams.backBufferWidth );
-	m_DeviceParams.backBufferHeight = idMath::ClampInt( surfaceCaps.minImageExtent.height, surfaceCaps.maxImageExtent.height, m_DeviceParams.backBufferHeight );
-
-	vk::Extent2D extent = vk::Extent2D( m_DeviceParams.backBufferWidth, m_DeviceParams.backBufferHeight );
 
 	std::unordered_set<uint32_t> uniqueQueues =
 	{
@@ -1262,6 +1279,43 @@ bool DeviceManager_VK::createSwapChain()
 			presentMode = vk::PresentModeKHR::eFifo;	// eFifo always supported according to Vulkan spec
 	}
 
+	// SRS - Get surface capabilities for the selected present mode if supported by implementation (note: image counts can differ based on present mode)
+	vk::SurfaceCapabilities2KHR surfaceCaps2;
+	vk::PhysicalDeviceSurfaceInfo2KHR deviceSurfaceInfo;
+	deviceSurfaceInfo.surface = m_WindowSurface;
+#if defined( VK_EXT_surface_maintenance1 )
+	vk::SurfacePresentModeEXT surfacePresentMode;
+	if( IsVulkanInstanceExtensionEnabled( VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME ) )
+	{
+		surfacePresentMode.presentMode = presentMode;
+		deviceSurfaceInfo.pNext = &surfacePresentMode;
+	}
+#endif
+#if defined( VK_EXT_present_timing )
+	vk::PresentTimingSurfaceCapabilitiesEXT presentTimingSurfaceCapabilities;
+	if( !displayTimingEnabled && presentTimingEnabled )
+	{
+		surfaceCaps2.pNext = &presentTimingSurfaceCapabilities;
+	}
+#endif
+
+	vk::Result res = m_VulkanPhysicalDevice.getSurfaceCapabilities2KHR( &deviceSurfaceInfo, &surfaceCaps2 );
+	if( res != vk::Result::eSuccess )
+	{
+		common->FatalError( "Failed to get window surface capabilities, error code = %s", nvrhi::vulkan::resultToString( ( VkResult )res ) );
+		return false;
+	}
+
+	// SRS/Ricardo Garcia rg3 - clamp swapChainBufferCount to the min/max capabilities of the surface (note: start with default value set to NUM_FRAME_DATA frames-in-flight)
+	m_DeviceParams.swapChainBufferCount = Max( surfaceCaps2.surfaceCapabilities.minImageCount, NUM_FRAME_DATA );
+	m_DeviceParams.swapChainBufferCount = surfaceCaps2.surfaceCapabilities.maxImageCount > 0 ? Min( m_DeviceParams.swapChainBufferCount, surfaceCaps2.surfaceCapabilities.maxImageCount ) : m_DeviceParams.swapChainBufferCount;
+
+	// SRS - Clamp swap chain extent within the range supported by the device / window surface
+	m_DeviceParams.backBufferWidth = idMath::ClampInt( surfaceCaps2.surfaceCapabilities.minImageExtent.width, surfaceCaps2.surfaceCapabilities.maxImageExtent.width, m_DeviceParams.backBufferWidth );
+	m_DeviceParams.backBufferHeight = idMath::ClampInt( surfaceCaps2.surfaceCapabilities.minImageExtent.height, surfaceCaps2.surfaceCapabilities.maxImageExtent.height, m_DeviceParams.backBufferHeight );
+
+	vk::Extent2D extent = vk::Extent2D( m_DeviceParams.backBufferWidth, m_DeviceParams.backBufferHeight );
+
 	auto desc = vk::SwapchainCreateInfoKHR()
 				.setSurface( m_WindowSurface )
 				.setMinImageCount( m_DeviceParams.swapChainBufferCount )
@@ -1279,7 +1333,15 @@ bool DeviceManager_VK::createSwapChain()
 				.setClipped( true )
 				.setOldSwapchain( nullptr );
 
-	const vk::Result res = m_VulkanDevice.createSwapchainKHR( &desc, nullptr, &m_SwapChain );
+#if defined( VK_EXT_present_timing )
+	presentTimingEnabled = presentTimingEnabled && presentTimingSurfaceCapabilities.presentTimingSupported;
+	if( !displayTimingEnabled && presentTimingEnabled )
+	{
+		desc.setFlags( vk::SwapchainCreateFlagBitsKHR::ePresentTimingEXT | vk::SwapchainCreateFlagBitsKHR::ePresentId2 );
+	}
+#endif
+
+	res = m_VulkanDevice.createSwapchainKHR( &desc, nullptr, &m_SwapChain );
 	if( res != vk::Result::eSuccess )
 	{
 		common->FatalError( "Failed to create a Vulkan swap chain, error code = %s", nvrhi::vulkan::resultToString( ( VkResult )res ) );
@@ -1304,9 +1366,140 @@ bool DeviceManager_VK::createSwapChain()
 
 		sci.rhiHandle = m_NvrhiDevice->createHandleForNativeTexture( nvrhi::ObjectTypes::VK_Image, nvrhi::Object( sci.image ), textureDesc );
 		m_SwapChainImages.push_back( sci );
+
+		m_PresentSemaphores.push_back( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
 	}
 
 	m_SwapChainIndex = 0;
+
+#if defined( VK_EXT_present_timing )
+	if( !displayTimingEnabled && presentTimingEnabled )
+	{
+		// SRS - reserve buffer memory to capture present timing, accounting for frame bursts/skips and compositor latency
+		res = m_VulkanDevice.setSwapchainPresentTimingQueueSizeEXT( m_SwapChain, uint32_t( m_SwapChainImages.size() * 4 ) );
+		if( res != vk::Result::eSuccess )
+		{
+			common->DPrintf( "Failed to set swapchain present timing queue size, disabling Optick present timing\n" );
+			presentTimingEnabled = false;
+			return true;
+		}
+
+		// SRS - select the highest fidelity presentation stage available, falling back to those of decreasing accuracy
+		//     - *** Select a single present stage flag since Optick assumes only one present stage will be enabled ***
+		if( presentTimingSurfaceCapabilities.presentStageQueries & vk::PresentStageFlagBitsEXT::eImageFirstPixelVisible )
+		{
+			presentStageFlagBits = vk::PresentStageFlagBitsEXT::eImageFirstPixelVisible;
+		}
+		else if( presentTimingSurfaceCapabilities.presentStageQueries & vk::PresentStageFlagBitsEXT::eImageFirstPixelOut )
+		{
+			presentStageFlagBits = vk::PresentStageFlagBitsEXT::eImageFirstPixelOut;
+		}
+		else if( presentTimingSurfaceCapabilities.presentStageQueries & vk::PresentStageFlagBitsEXT::eRequestDequeued )
+		{
+			presentStageFlagBits = vk::PresentStageFlagBitsEXT::eRequestDequeued;
+			common->Warning( "The window surface only supports eRequestDequeued, Optick present timing may be inaccurate" );
+		}
+		else if( presentTimingSurfaceCapabilities.presentStageQueries & vk::PresentStageFlagBitsEXT::eQueueOperationsEnd )
+		{
+			presentStageFlagBits = vk::PresentStageFlagBitsEXT::eQueueOperationsEnd;
+			common->Warning( "The window surface only supports eQueueOperationsEnd, Optick present timing may be inaccurate" );
+		}
+		else
+		{
+			common->DPrintf( "The window surface does not support required stage timers, disabling Optick present timing\n" );
+			presentTimingEnabled = false;
+			return true;
+		}
+
+		// SRS - determine the available swapchain time domains for present timing info, selecting host domain if available
+		vk::SwapchainTimeDomainPropertiesEXT timeDomainProperties;
+		uint64_t timeDomainsCounter = 0;
+		res = m_VulkanDevice.getSwapchainTimeDomainPropertiesEXT( m_SwapChain, &timeDomainProperties, &timeDomainsCounter );
+		if( res != vk::Result::eSuccess )
+		{
+			common->DPrintf( "Failed to get swapchain time domain count, disabling Optick present timing\n" );
+			presentTimingEnabled = false;
+			return true;
+		}
+
+		bool hasSwapchainTimeDomain = false;
+		if( timeDomainProperties.timeDomainCount > 0 )
+		{
+			std::vector<vk::TimeDomainKHR> timeDomains( timeDomainProperties.timeDomainCount );
+			std::vector<uint64_t> timeDomainIds( timeDomainProperties.timeDomainCount );
+
+			timeDomainProperties.pTimeDomains = timeDomains.data();
+			timeDomainProperties.pTimeDomainIds = timeDomainIds.data();
+			res = m_VulkanDevice.getSwapchainTimeDomainPropertiesEXT( m_SwapChain, &timeDomainProperties, &timeDomainsCounter );
+			if( res != vk::Result::eSuccess )
+			{
+				common->DPrintf( "Failed to get swapchain time domain properties, disabling Optick present timing\n" );
+				presentTimingEnabled = false;
+				return true;
+			}
+
+			for( uint32_t i = 0; i < timeDomainProperties.timeDomainCount; i++ )
+			{
+				if( timeDomains[i] == vk::TimeDomainKHR::ePresentStageLocalEXT )
+				{
+					timeDomainId = timeDomainIds[i];
+					hasSwapchainTimeDomain = true;
+				}
+#if defined(OPTICK_MSVC)
+				else if( timeDomains[i] == vk::TimeDomainKHR::eQueryPerformanceCounter )
+#else
+				else if( timeDomains[i] == vk::TimeDomainKHR::eClockMonotonic )
+#endif
+				{
+					timeDomainId = timeDomainIds[i];
+					// SRS - if the swapchain supports host domains directly, no calibration will be needed so return here
+					return true;
+				}
+			}
+		}
+
+		if( !hasSwapchainTimeDomain )
+		{
+			common->DPrintf( "The swapchain does not support required time domains, disabling Optick present timing\n" );
+			presentTimingEnabled = false;
+			return true;
+		}
+
+		// SRS - determine the available calibrateable time domains for present timing info, requiring the host domain
+		uint32_t timeDomainCount = 0;
+		res = m_VulkanPhysicalDevice.getCalibrateableTimeDomainsKHR( &timeDomainCount, nullptr );
+
+		bool hasCalibratedHostDomain = false;
+		if( res == vk::Result::eSuccess && timeDomainCount > 0 )
+		{
+			std::vector<vk::TimeDomainKHR> timeDomains( timeDomainCount );
+			res = m_VulkanPhysicalDevice.getCalibrateableTimeDomainsKHR( &timeDomainCount, timeDomains.data() );
+
+			if( res == vk::Result::eSuccess )
+			{
+#if defined(OPTICK_MSVC)
+				const vk::TimeDomainKHR hostDomain = vk::TimeDomainKHR::eQueryPerformanceCounter;
+#else
+				const vk::TimeDomainKHR hostDomain = vk::TimeDomainKHR::eClockMonotonic;
+#endif
+				for( vk::TimeDomainKHR domain : timeDomains )
+				{
+					if( domain == hostDomain )
+					{
+						hasCalibratedHostDomain = true;
+						break;
+					}
+				}
+			}
+		}
+
+		if( !hasCalibratedHostDomain )
+		{
+			common->DPrintf( "The device does not support required time domains, disabling Optick present timing\n" );
+			presentTimingEnabled = false;
+		}
+	}
+#endif
 
 	return true;
 }
@@ -1403,7 +1596,6 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		mvkAcquireEventDesc = Optick::EventDescription::CreateShared( "Acquire_Wait" );
 		mvkSubmitEventDesc = Optick::EventDescription::CreateShared( "Submit_Wait" );
 		mvkEncodeEventDesc = Optick::EventDescription::CreateShared( "Metal_Encode" );
-		Optick::SetStateChangedCallback( ( Optick::StateCallback )optickStateChangedCallback );
 	#endif
 #endif
 
@@ -1453,12 +1645,11 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 
 	//m_BarrierCommandList = m_NvrhiDevice->createCommandList();		// SRS - no longer needed
 
-	// SRS - Give each swapchain image its own semaphore in case of overlap (e.g. MoltenVK async queue submit)
-	for( int i = 0; i < m_SwapChainImages.size(); i++ )
+	// SRS - Give each frame-in-flight an image acquire semaphore in case of overlap due to async operations
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
-		m_PresentSemaphoreQueue.push( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
+		m_AcquireSemaphores.push( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
 	}
-	m_PresentSemaphore = m_PresentSemaphoreQueue.front();
 
 	m_FrameWaitQuery = m_NvrhiDevice->createEventQuery();
 	m_NvrhiDevice->setEventQuery( m_FrameWaitQuery, nvrhi::CommandQueue::Graphics );
@@ -1466,6 +1657,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 #undef CHECK
 
 #if USE_OPTICK
+	Optick::SetStateChangedCallback( ( Optick::StateCallback )optickStateChangedCallback );
 	const Optick::VulkanFunctions optickVulkanFunctions = { ( PFN_vkGetInstanceProcAddr_ )vkGetInstanceProcAddr };
 #endif
 
@@ -1485,12 +1677,11 @@ void DeviceManager_VK::DestroyDeviceAndSwapChain()
 
 	m_FrameWaitQuery = nullptr;
 
-	for( int i = 0; i < m_SwapChainImages.size(); i++ )
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
-		m_VulkanDevice.destroySemaphore( m_PresentSemaphoreQueue.front() );
-		m_PresentSemaphoreQueue.pop();
+		m_VulkanDevice.destroySemaphore( m_AcquireSemaphores.front() );
+		m_AcquireSemaphores.pop();
 	}
-	m_PresentSemaphore = vk::Semaphore();
 
 	//m_BarrierCommandList = nullptr;		// SRS - no longer needed
 
@@ -1560,21 +1751,21 @@ void DeviceManager_VK::BeginFrame()
 	{
 		res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
 				std::numeric_limits<uint64_t>::max(), // timeout
-				m_PresentSemaphore,
+				m_AcquireSemaphores.front(),
 				vk::Fence(),
 				&m_SwapChainIndex );
 
-		if( res != vk::Result::eErrorOutOfDateKHR )
+		if( res != vk::Result::eErrorOutOfDateKHR && res != vk::Result::eSuboptimalKHR )
 		{
 			break;
 		}
 
-		// The swap chain no longer matches the surface, e.g. after a fullscreen
-		// transition on Wayland where the compositor invalidates it without a
-		// size change. A failed acquire leaves m_PresentSemaphore unsignaled, so
-		// rendering this frame would deadlock the graphics queue on the semaphore
-		// wait below. Recreate the swap chain and acquire again.
-		common->Printf( "vkAcquireNextImageKHR returned VK_ERROR_OUT_OF_DATE_KHR, recreating swap chain\n" );
+		// The swap chain no longer matches the surface, e.g. after a fullscreen transition
+		// on Wayland where the compositor invalidates or marks it suboptimal without a size
+		// change. A failed acquire (eErrorOutOfDateKHR) leaves m_AcquireSemaphores.front()
+		// unsignaled, so rendering this frame would deadlock the graphics queue on the
+		// semaphore wait below. Recreate the swap chain and acquire again.
+		common->DPrintf( "vkAcquireNextImageKHR returned %s, recreating swap chain\n", res == vk::Result::eErrorOutOfDateKHR ? "VK_ERROR_OUT_OF_DATE_KHR" : "VK_SUBOPTIMAL_KHR" );
 		BackBufferResizing();
 		ResizeSwapChain();
 		BackBufferResized();
@@ -1582,14 +1773,18 @@ void DeviceManager_VK::BeginFrame()
 
 	assert( res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR );
 
-	m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphore, 0 );
+	m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, m_AcquireSemaphores.front(), 0 );
+
+	// SRS - Cycle the acquire semaphore queue and setup for the next frame
+	m_AcquireSemaphores.push( m_AcquireSemaphores.front() );
+	m_AcquireSemaphores.pop();
 }
 
 void DeviceManager_VK::EndFrame()
 {
 	OPTICK_CATEGORY( "Vulkan_EndFrame", Optick::Category::Wait );
 
-	m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphore, 0 );
+	m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphores[ m_SwapChainIndex ], 0 );
 
 	// SRS - Don't need barrier commandlist if EndFrame() is called before executeCommandList() in idRenderBackend::GL_EndFrame()
 	//m_BarrierCommandList->open(); // umm...
@@ -1614,20 +1809,45 @@ void DeviceManager_VK::Present()
 	void* pNext = nullptr;
 #if USE_OPTICK
 	// SRS - if display timing enabled, define the presentID for labeling the Optick GPU VSync / Present queue
+	const uint64_t presentId = idLib::frameNumber - 1;
+
+	// SRS - if VK_GOOGLE_display_timing is available, give priority to this older, simpler implementation
 	vk::PresentTimeGOOGLE presentTime = vk::PresentTimeGOOGLE()
-										.setPresentID( idLib::frameNumber - 1 );
+										.setPresentID( presentId );
 	vk::PresentTimesInfoGOOGLE presentTimesInfo = vk::PresentTimesInfoGOOGLE()
 			.setSwapchainCount( 1 )
 			.setPTimes( &presentTime );
-	if( displayTimingEnabled )
+
+	// SRS - to conserve driver timing buffer memory only attach the structure when Optick is capturing
+	if( displayTimingEnabled && optickCapturing )
 	{
 		pNext = &presentTimesInfo;
 	}
+
+#if defined( VK_EXT_present_timing )
+	// SRS - if VK_GOOGLE_display_timing is not available, use the newer VK_EXT_present_timing if available
+	vk::PresentId2KHR presentId2 = vk::PresentId2KHR()
+			.setSwapchainCount( 1 )
+			.setPresentIds( presentId );
+	vk::PresentTimingInfoEXT presentTimingInfo = vk::PresentTimingInfoEXT()
+			.setTimeDomainId( timeDomainId )
+			.setPresentStageQueries( presentStageFlagBits );
+	vk::PresentTimingsInfoEXT presentTimingsInfo = vk::PresentTimingsInfoEXT()
+			.setSwapchainCount( 1 )
+			.setPTimingInfos( &presentTimingInfo )
+			.setPNext( &presentId2 );
+
+	// SRS - to conserve driver timing buffer memory only attach the structure when Optick is capturing
+	if( !displayTimingEnabled && presentTimingEnabled && optickCapturing )
+	{
+		pNext = &presentTimingsInfo;
+	}
+#endif
 #endif
 
 	vk::PresentInfoKHR info = vk::PresentInfoKHR()
 							  .setWaitSemaphoreCount( 1 )
-							  .setPWaitSemaphores( &m_PresentSemaphore )
+							  .setPWaitSemaphores( &m_PresentSemaphores[ m_SwapChainIndex ] )
 							  .setSwapchainCount( 1 )
 							  .setPSwapchains( &m_SwapChain )
 							  .setPImageIndices( &m_SwapChainIndex )
@@ -1635,11 +1855,6 @@ void DeviceManager_VK::Present()
 
 	const vk::Result res = m_PresentQueue.presentKHR( &info );
 	assert( res == vk::Result::eSuccess || res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR );
-
-	// SRS - Cycle the semaphore queue and setup m_PresentSemaphore for the next swapchain image
-	m_PresentSemaphoreQueue.pop();
-	m_PresentSemaphoreQueue.push( m_PresentSemaphore );
-	m_PresentSemaphore = m_PresentSemaphoreQueue.front();
 
 	// SRS - The following event queries provide explicit CPU/GPU synchronization (supports validation layer if enabled)
 	if constexpr( NUM_FRAME_DATA > 2 )

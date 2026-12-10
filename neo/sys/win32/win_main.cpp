@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <mapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#define NO_SHLWAPI_STRFCNS
 #include <shlwapi.h>  // for PathMatchSpecW
 
 #ifndef __MRC__

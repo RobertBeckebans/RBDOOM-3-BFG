@@ -43,7 +43,12 @@
 // Enable Low-level platform-specific tracing (Switch Contexts, Autosampling, etc.)											  
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #if !defined(OPTICK_ENABLE_TRACING)
+#if defined(_MSC_VER)
 #define OPTICK_ENABLE_TRACING (USE_OPTICK /*&& 0*/)
+#else
+// Disable tracing on linux and macOS to avoid blocking system calls on Optick start
+#define OPTICK_ENABLE_TRACING (0)
+#endif
 #endif //OPTICK_ENABLE_TRACING
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
