@@ -86,7 +86,7 @@ namespace Optick
 
 		void WaitForFrame(uint32_t nodeIndex, uint64_t frameNumber) override;
 
-		void Flip(void* swapChain, uint32_t frameID) override
+		void Flip(void* swapChain, uint32_t frameID, bool isTearing = false) override
 		{
 			Flip(static_cast<VkSwapchainKHR>(swapChain));
 		}

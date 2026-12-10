@@ -82,9 +82,18 @@ namespace Optick
 		ID3D12Device* device;
 
 		// VSync / Present Stats
-		DXGI_FRAME_STATISTICS prevFrameStatistics;
-		std::queue<UINT> presentIdQueue;
-		std::queue<uint32_t> frameIdQueue;
+		int64_t prevPresentTimestamp;
+		UINT prevSyncRefreshCount;
+		uint32_t prevPresentFrameID;
+		bool hasPrevPresentFrameID;
+
+		struct PendingPresent
+		{
+			UINT presentID;
+			uint32_t frameID;
+			bool isTearing;
+		};
+		std::queue<PendingPresent> pendingPresents;
 
 		//void UpdateRange(uint32_t start, uint32_t finish)
 		void InitNodeInternal(const char* nodeName, uint32_t nodeIndex, ID3D12CommandQueue* pCmdQueue);
@@ -97,7 +106,7 @@ namespace Optick
 
 		void QueryTimestamp(ID3D12GraphicsCommandList* context, int64_t* outCpuTimestamp);
 
-		void Flip(IDXGISwapChain* swapChain, uint32_t frameID);
+		void Flip(IDXGISwapChain* swapChain, uint32_t frameID, bool isTearing = false);
 
 
 		// Interface implementation
@@ -112,9 +121,9 @@ namespace Optick
 
 		void WaitForFrame(uint32_t nodeIndex, uint64_t frameNumber) override;
 
-		void Flip(void* swapChain, uint32_t frameID) override
+		void Flip(void* swapChain, uint32_t frameID, bool isTearing = false) override
 		{
-			Flip(static_cast<IDXGISwapChain*>(swapChain), frameID);
+			Flip(static_cast<IDXGISwapChain*>(swapChain), frameID, isTearing);
 		}
 	};
 
@@ -136,7 +145,10 @@ namespace Optick
 
 	GPUProfilerD3D12::GPUProfilerD3D12() :  queryBuffer(nullptr), device(nullptr)
 	{
-		prevFrameStatistics = { 0 };
+		prevPresentTimestamp = 0;
+		prevSyncRefreshCount = 0;
+		prevPresentFrameID = 0;
+		hasPrevPresentFrameID = false;
 	}
 
 	GPUProfilerD3D12::~GPUProfilerD3D12()
@@ -273,7 +285,7 @@ namespace Optick
 		}
 	}
 
-	void GPUProfilerD3D12::Flip(IDXGISwapChain* swapChain, uint32_t frameID)
+	void GPUProfilerD3D12::Flip(IDXGISwapChain* swapChain, uint32_t frameID, bool isTearing)
 	{
 		OPTICK_CATEGORY("GPUProfilerD3D12::Flip", Category::Debug);
 
@@ -334,56 +346,121 @@ namespace Optick
 			else
 			{
 				// Initialize present / frame statistics
-				prevFrameStatistics = { 0 };
-				swapChain->GetFrameStatistics(&prevFrameStatistics);
+				prevPresentTimestamp = 0;
+				prevSyncRefreshCount = 0;
+				prevPresentFrameID = 0;
+				hasPrevPresentFrameID = false;
 
-				while (!presentIdQueue.empty())
+				while (!pendingPresents.empty())
 				{
-					presentIdQueue.pop();
-					frameIdQueue.pop();
+					pendingPresents.pop();
 				}
 			}
 
 			commandList->Close();
 
-			payload.commandQueue->ExecuteCommandLists(1, (ID3D12CommandList*const*)&commandList);
+			payload.commandQueue->ExecuteCommandLists(1, (ID3D12CommandList* const*)&commandList);
 			payload.commandQueue->Signal(payload.syncFence, frameNumber);
 
-			// Save presentID to frameID correlation for the next present's vsync tag
+			// Save current frame's presentID to frameID mapping for the next present's vsync tag
 			if (frameID > 0)
 			{
 				UINT prevPresentID = 0;
 				HRESULT result = swapChain->GetLastPresentCount(&prevPresentID);
 				if (result == S_OK)
 				{
-					presentIdQueue.push(prevPresentID + 1);
-					frameIdQueue.push(frameID);
+					PendingPresent pending = {};
+					pending.presentID = prevPresentID + 1;
+					pending.frameID = frameID;
+					pending.isTearing = isTearing;
+					pendingPresents.push(pending);
 				}
 			}
 
 			// Process VSync / Presentation timing
 			DXGI_FRAME_STATISTICS currentFrameStatistics = { 0 };
 			HRESULT result = swapChain->GetFrameStatistics(&currentFrameStatistics);
-			if ((result == S_OK) && (currentFrameStatistics.SyncQPCTime.QuadPart > prevFrameStatistics.SyncQPCTime.QuadPart))
+			if (result == S_OK)
 			{
-				EventData& data = AddVSyncEvent("Present");
-				data.start = prevFrameStatistics.SyncQPCTime.QuadPart;
-				data.finish = currentFrameStatistics.SyncQPCTime.QuadPart;
+				int64_t currentPresentTimestamp = currentFrameStatistics.SyncQPCTime.QuadPart;
 
-				while (!presentIdQueue.empty() && presentIdQueue.front() <= prevFrameStatistics.PresentCount)
+				// Seed prevPresentTimestamp on the first valid statistics read for the current frame
+				if (prevPresentTimestamp == 0 && currentPresentTimestamp > 0)
 				{
-					if (presentIdQueue.front() == prevFrameStatistics.PresentCount)
+					prevPresentTimestamp = currentPresentTimestamp;
+					prevSyncRefreshCount = currentFrameStatistics.SyncRefreshCount;
+				}
+				else if (currentPresentTimestamp > prevPresentTimestamp)
+				{
+					// Emit the previous present interval [prevPresentTimestamp, currentPresentTimestamp]
+					EventData& data = AddVSyncEvent("Present");
+					data.start = prevPresentTimestamp;
+					data.finish = currentPresentTimestamp;
+
+					// Tag the interval with the frame number that was presented at prevPresentTimestamp
+					if (hasPrevPresentFrameID)
 					{
 						TagData<uint32>& tag = AddVSyncTag();
-						tag.timestamp = prevFrameStatistics.SyncQPCTime.QuadPart;
-						tag.data = frameIdQueue.front();
+						tag.timestamp = prevPresentTimestamp;
+						tag.data = prevPresentFrameID;
+						hasPrevPresentFrameID = false;
 					}
 
-					presentIdQueue.pop();
-					frameIdQueue.pop();
+					// Locate frameID that corresponds to presentID for the current frame / next interval
+					//  a) Tearing: compare presentID exclusively <  PresentCount
+					//  b) VSync  : compare presentID inclusively <= PresentCount
+					uint32_t locatedFrameID = 0;
+					bool frameIsTearing = false;
+					bool hasLocatedFrame = false;
+					while (!pendingPresents.empty() &&
+						   (pendingPresents.front().isTearing ? pendingPresents.front().presentID <  currentFrameStatistics.PresentCount
+															  : pendingPresents.front().presentID <= currentFrameStatistics.PresentCount))
+					{
+						locatedFrameID = pendingPresents.front().frameID;
+						frameIsTearing = pendingPresents.front().isTearing;
+						hasLocatedFrame = true;
+						pendingPresents.pop();
+					}
+
+					if (hasLocatedFrame)
+					{
+						UINT syncDelta = currentFrameStatistics.SyncRefreshCount - prevSyncRefreshCount;
+
+						if (frameIsTearing && syncDelta > 1)
+						{
+							// Tearing + FPS < Refresh Rate (syncDelta > 1):
+							// Tag current interval with locatedFrameID since frame was presented immediately
+							TagData<uint32>& tag = AddVSyncTag();
+							tag.timestamp = prevPresentTimestamp;
+							tag.data = locatedFrameID;
+							hasPrevPresentFrameID = false;
+						}
+						else // !frameIsTearing || syncDelta == 1
+						{
+							// VSync, or Tearing + FPS >= Refresh Rate (syncDelta == 1):
+							// Save locatedFrameID for currentPresentTimestamp at current frame / next interval
+							prevPresentFrameID = locatedFrameID;
+							hasPrevPresentFrameID = true;
+						}
+					}
+
+					prevPresentTimestamp = currentPresentTimestamp;
+					prevSyncRefreshCount = currentFrameStatistics.SyncRefreshCount;
 				}
-	
-				prevFrameStatistics = currentFrameStatistics;
+			}
+			else if (result == DXGI_ERROR_FRAME_STATISTICS_DISJOINT)
+			{
+				// Display mode changed, window minimized, or swap chain resized:
+				// Reset present / frame statistics so the next frame reinitializes without bridging the gap
+				prevPresentTimestamp = 0;
+				prevSyncRefreshCount = 0;
+				prevPresentFrameID = 0;
+				hasPrevPresentFrameID = false;
+
+				while (!pendingPresents.empty())
+				{
+					pendingPresents.pop();
+				}
 			}
 
 			// Preparing Next Frame
@@ -398,7 +475,7 @@ namespace Optick
 				if (resolveFinish > MAX_QUERIES_COUNT)
 					ResolveTimestamps(currentNode, 0, resolveFinish - MAX_QUERIES_COUNT);
 			}
-				
+
 			nextFrame.queryIndexStart = queryEnd;
 			nextFrame.queryIndexCount = 0;
 		}
