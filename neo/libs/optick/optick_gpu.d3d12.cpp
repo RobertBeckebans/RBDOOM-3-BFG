@@ -106,7 +106,7 @@ namespace Optick
 
 		void QueryTimestamp(ID3D12GraphicsCommandList* context, int64_t* outCpuTimestamp);
 
-		void Flip(IDXGISwapChain* swapChain, uint32_t frameID, bool isTearing = false);
+		void Flip(IDXGISwapChain* swapChain, uint32_t* pFrameID = nullptr, uint64_t* pPresentTime = nullptr, bool isTearing = false);
 
 
 		// Interface implementation
@@ -121,9 +121,9 @@ namespace Optick
 
 		void WaitForFrame(uint32_t nodeIndex, uint64_t frameNumber) override;
 
-		void Flip(void* swapChain, uint32_t frameID, bool isTearing = false) override
+		void Flip(void* swapChain, uint32_t* pFrameID, uint64_t* pPresentTime, bool isTearing) override
 		{
-			Flip(static_cast<IDXGISwapChain*>(swapChain), frameID, isTearing);
+			Flip(static_cast<IDXGISwapChain*>(swapChain), pFrameID, pPresentTime, isTearing);
 		}
 	};
 
@@ -285,7 +285,7 @@ namespace Optick
 		}
 	}
 
-	void GPUProfilerD3D12::Flip(IDXGISwapChain* swapChain, uint32_t frameID, bool isTearing)
+	void GPUProfilerD3D12::Flip(IDXGISwapChain* swapChain, uint32_t* pFrameID, uint64_t* pPresentTime, bool isTearing)
 	{
 		OPTICK_CATEGORY("GPUProfilerD3D12::Flip", Category::Debug);
 
@@ -363,7 +363,7 @@ namespace Optick
 			payload.commandQueue->Signal(payload.syncFence, frameNumber);
 
 			// Save current frame's presentID to frameID mapping for the next present's vsync tag
-			if (frameID > 0)
+			if (pFrameID && *pFrameID > 0)
 			{
 				UINT prevPresentID = 0;
 				HRESULT result = swapChain->GetLastPresentCount(&prevPresentID);
@@ -371,10 +371,11 @@ namespace Optick
 				{
 					PendingPresent pending = {};
 					pending.presentID = prevPresentID + 1;
-					pending.frameID = frameID;
+					pending.frameID = *pFrameID;
 					pending.isTearing = isTearing;
 					pendingPresents.push(pending);
 				}
+				*pFrameID = 0;
 			}
 
 			// Process VSync / Presentation timing
@@ -434,6 +435,12 @@ namespace Optick
 							tag.timestamp = prevPresentTimestamp;
 							tag.data = locatedFrameID;
 							hasPrevPresentFrameID = false;
+
+							// Optionally return the last available present tag for the application's use
+							if (pPresentTime)
+								*pPresentTime = prevPresentTimestamp;
+							if (pFrameID)
+								*pFrameID = locatedFrameID;
 						}
 						else // !frameIsTearing || syncDelta == 1
 						{
@@ -441,6 +448,12 @@ namespace Optick
 							// Save locatedFrameID for currentPresentTimestamp at current frame / next interval
 							prevPresentFrameID = locatedFrameID;
 							hasPrevPresentFrameID = true;
+
+							// Optionally return the last available present tag for the application's use
+							if (pPresentTime)
+								*pPresentTime = currentPresentTimestamp;
+							if (pFrameID)
+								*pFrameID = locatedFrameID;
 						}
 					}
 

@@ -430,6 +430,17 @@ public:
 		return metal_encode;
 	}
 
+	void		SetRendererLatencyMicroseconds( uint64 latency )
+	{
+		frame_latency = latency;
+		return;
+	}
+
+	uint64		GetRendererLatencyMicroseconds() const
+	{
+		return frame_latency;
+	}
+
 	void		SetRendererGpuMemoryMB( uint64 gpuMemoryMB )
 	{
 		gpu_memory = gpuMemoryMB;
@@ -656,6 +667,7 @@ private:
 
 	// SRS - MoltenVK's Vulkan to Metal command buffer encoding time, set default to 0 for non-macOS platforms (Windows and Linux)
 	uint64					metal_encode = 0;
+	uint64					frame_latency = 0;
 	// SRS - Cross-platform GPU Memory usage counter, set default to 0 in case platform or graphics API does not support queries
 	uint64					gpu_memory = 0;
 

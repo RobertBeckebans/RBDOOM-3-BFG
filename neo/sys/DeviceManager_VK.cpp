@@ -341,6 +341,16 @@ private:
 	bool displayTimingEnabled = false;
 	bool presentTimingEnabled = false;
 
+#if USE_OPTICK
+	// SRS - presented frame queue to record frame start for latency calculation when Optick is enabled
+	struct PresentedFrame
+	{
+		uint32_t frameID;
+		uint64_t frameStartTime;
+	};
+	std::queue<PresentedFrame> presentedFrames;
+#endif
+
 #if defined( VK_EXT_present_timing )
 	vk::PresentStageFlagBitsEXT presentStageFlagBits;
 	uint64_t timeDomainId = 0;
@@ -1778,6 +1788,13 @@ void DeviceManager_VK::BeginFrame()
 	// SRS - Cycle the acquire semaphore queue and setup for the next frame
 	m_AcquireSemaphores.push( m_AcquireSemaphores.front() );
 	m_AcquireSemaphores.pop();
+
+#if USE_OPTICK
+	PresentedFrame frameStartTiming;
+	frameStartTiming.frameID = idLib::frameNumber;
+	frameStartTiming.frameStartTime = Optick::GetHighPrecisionTime();
+	presentedFrames.push( frameStartTiming );
+#endif
 }
 
 void DeviceManager_VK::EndFrame()
@@ -1802,7 +1819,10 @@ void DeviceManager_VK::EndFrame()
 
 void DeviceManager_VK::Present()
 {
-	OPTICK_GPU_FLIP( m_SwapChain );
+	// SRS - Set current frameID and OPTICK_GPU_FLIP will return the latest presented frameID + time when Optick capturing
+	uint32_t presentedFrameID = idLib::frameNumber - 1;
+	uint64_t presentedFrameTime = 0;
+	OPTICK_GPU_FLIP( m_SwapChain, &presentedFrameID, &presentedFrameTime );
 	OPTICK_CATEGORY( "Vulkan_Present", Optick::Category::Wait );
 	OPTICK_TAG( "Frame", idLib::frameNumber - 1 );
 
@@ -1843,6 +1863,18 @@ void DeviceManager_VK::Present()
 		pNext = &presentTimingsInfo;
 	}
 #endif
+
+	// SRS - Match presented frameID to presented frame queue to calculate frame latency for statistics overlay HUD
+	while( !presentedFrames.empty() && presentedFrames.front().frameID <= presentedFrameID )
+	{
+		if( presentedFrames.front().frameID == presentedFrameID &&
+			presentedFrameTime > presentedFrames.front().frameStartTime )
+		{
+			uint64 frameLatency = ( presentedFrameTime - presentedFrames.front().frameStartTime ) * 1000000;
+			commonLocal.SetRendererLatencyMicroseconds( frameLatency / Optick::GetHighPrecisionFrequency() );
+		}
+		presentedFrames.pop();
+	}
 #endif
 
 	vk::PresentInfoKHR info = vk::PresentInfoKHR()

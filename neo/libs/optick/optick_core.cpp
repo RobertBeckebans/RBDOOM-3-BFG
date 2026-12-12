@@ -1852,10 +1852,10 @@ OPTICK_API EventStorage* RegisterStorage(const char* name, uint64_t threadID, Th
 	return entry ? &entry->storage : nullptr;
 }
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-OPTICK_API void GpuFlip(void* swapChain, uint32_t frameID, bool isTearing)
+OPTICK_API void GpuFlip(void* swapChain, uint32_t* pFrameID, uint64_t* pPresentTime, bool isTearing)
 {
 	if (GPUProfiler* gpuProfiler = Core::Get().gpuProfiler)
-		gpuProfiler->Flip(swapChain, frameID, isTearing);
+		gpuProfiler->Flip(swapChain, pFrameID, pPresentTime, isTearing);
 }
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 OPTICK_API GPUContext SetGpuContext(GPUContext context)

@@ -39,6 +39,7 @@
 
 #include <sstream>
 #include <vector>
+#include <queue>
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -105,6 +106,16 @@ protected:
 private:
 	bool CreateRenderTargets();
 	void ReleaseRenderTargets();
+
+#if USE_OPTICK
+	// SRS - presented frame queue to record frame start for latency calculation when Optick is enabled
+	struct PresentedFrame
+	{
+		uint32_t frameID;
+		uint64_t frameStartTime;
+	};
+	std::queue<PresentedFrame> presentedFrames;
+#endif
 };
 
 // Find an adapter whose name contains the given string.
@@ -617,6 +628,16 @@ void DeviceManager_DX12::BeginFrame()
 	m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memoryInfoLocal );
 	m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &memoryInfoNonLocal );
 	commonLocal.SetRendererGpuMemoryMB( ( memoryInfoLocal.CurrentUsage + memoryInfoNonLocal.CurrentUsage ) / 1024 / 1024 );
+
+#if USE_OPTICK
+	if( m_windowVisible )
+	{
+		PresentedFrame frameStartTiming;
+		frameStartTiming.frameID = idLib::frameNumber;
+		frameStartTiming.frameStartTime = Optick::GetHighPrecisionTime();
+		presentedFrames.push( frameStartTiming );
+	}
+#endif
 }
 
 nvrhi::ITexture* DeviceManager_DX12::GetCurrentBackBuffer()
@@ -663,9 +684,26 @@ void DeviceManager_DX12::Present()
 		presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
 	}
 
-	OPTICK_GPU_FLIP( m_SwapChain.Get(), idLib::frameNumber - 1, presentFlags & DXGI_PRESENT_ALLOW_TEARING );
+	// SRS - Set current frameID and OPTICK_GPU_FLIP will return the latest presented frameID + time when Optick capturing
+	uint32_t presentedFrameID = idLib::frameNumber - 1;
+	uint64_t presentedFrameTime = 0;
+	OPTICK_GPU_FLIP( m_SwapChain.Get(), &presentedFrameID, &presentedFrameTime, presentFlags & DXGI_PRESENT_ALLOW_TEARING );
 	OPTICK_CATEGORY( "DX12_Present", Optick::Category::Wait );
 	OPTICK_TAG( "Frame", idLib::frameNumber - 1 );
+
+#if USE_OPTICK
+	// SRS - Match presented frameID to presented frame queue to calculate frame latency for statistics overlay HUD
+	while( !presentedFrames.empty() && presentedFrames.front().frameID <= presentedFrameID )
+	{
+		if( presentedFrames.front().frameID == presentedFrameID &&
+			presentedFrameTime > presentedFrames.front().frameStartTime )
+		{
+			uint64 frameLatency = ( presentedFrameTime - presentedFrames.front().frameStartTime ) * 1000000;
+			commonLocal.SetRendererLatencyMicroseconds( frameLatency / Optick::GetHighPrecisionFrequency() );
+		}
+		presentedFrames.pop();
+	}
+#endif
 
 	// SRS - Don't change m_DeviceParams.vsyncEnabled here, simply test for vsync mode 2 to set DXGI SyncInterval
 	m_SwapChain->Present( m_DeviceParams.vsyncEnabled == 2 ? 1 : 0, presentFlags );

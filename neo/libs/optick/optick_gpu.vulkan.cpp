@@ -71,7 +71,7 @@ namespace Optick
 
 		void InitDevice(VkInstance instance, VkDevice* devices, VkPhysicalDevice* physicalDevices, VkQueue* cmdQueues, uint32_t* cmdQueuesFamily, uint32_t nodeCount, const VulkanFunctions* functions);
 		void QueryTimestamp(VkCommandBuffer commandBuffer, int64_t* outCpuTimestamp);
-		void Flip(VkSwapchainKHR swapChain);
+		void Flip(VkSwapchainKHR swapChain, uint32_t* pFrameID = nullptr, uint64_t* pPresentTime = nullptr);
 
 
 		// Interface implementation
@@ -86,9 +86,9 @@ namespace Optick
 
 		void WaitForFrame(uint32_t nodeIndex, uint64_t frameNumber) override;
 
-		void Flip(void* swapChain, uint32_t frameID, bool isTearing = false) override
+		void Flip(void* swapChain, uint32_t* pFrameID, uint64_t* pPresentTime, bool isTearing) override
 		{
-			Flip(static_cast<VkSwapchainKHR>(swapChain));
+			Flip(static_cast<VkSwapchainKHR>(swapChain), pFrameID, pPresentTime);
 		}
 	};
 
@@ -374,7 +374,7 @@ namespace Optick
 		} while (r != VK_SUCCESS);
 	}
 
-	void GPUProfilerVulkan::Flip(VkSwapchainKHR swapChain)
+	void GPUProfilerVulkan::Flip(VkSwapchainKHR swapChain, uint32_t* pFrameID, uint64_t* pPresentTime)
 	{
 		OPTICK_CATEGORY("GPUProfilerVulkan::Flip", Category::Debug);
 
@@ -447,6 +447,9 @@ namespace Optick
 				refreshCount = 60;
 			}
 
+			if (pFrameID)
+				*pFrameID = 0;
+
 			// Preparing Next Frame
 			// Try resolve timestamps for the current frame
 			if (nextFrame.queryIndexStart != (uint32_t)-1)
@@ -494,6 +497,12 @@ namespace Optick
 
 									prevPresentTime = presentTiming.actualPresentTime;
 									prevPresentID = presentTiming.presentID;
+
+									// Optionally return the last available present tag for the application's use
+									if (pPresentTime)
+										*pPresentTime = prevPresentTime;
+									if (pFrameID)
+										*pFrameID = prevPresentID;
 								}
 							}
 						}
@@ -587,6 +596,12 @@ namespace Optick
 
 										prevPresentTime = calibratedPresentTime;
 										prevPresentID = (uint32_t)presentTiming.presentId;
+
+										// Optionally return the last available present tag for the application's use
+										if (pPresentTime)
+											*pPresentTime = prevPresentTime;
+										if (pFrameID)
+											*pFrameID = prevPresentID;
 									}
 								}
 							}
