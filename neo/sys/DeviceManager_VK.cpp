@@ -358,6 +358,7 @@ private:
 	int64_t mvkLatestSubmitTime = 0;
 	int64_t mvkPreviousSubmitTime = 0;
 	int64_t mvkPreviousSubmitWaitTime = 0;
+	int64_t mvkPreviousEncodeTime = 0;
 	double mvkPreviousAcquireHash = 0.0;
 #endif
 #endif
@@ -1675,11 +1676,15 @@ void DeviceManager_VK::Present()
 		size_t mvkPerfStatsSize = sizeof( mvkPerfStats );
 		if( vkGetPerformanceStatisticsMVK( m_VulkanDevice, &mvkPerfStats, &mvkPerfStatsSize ) == VK_SUCCESS )
 		{
-			mvkEncodeTime += Max( 0.0, mvkPerfStats.queue.commandBufferEncoding.latest - mvkPerfStats.queue.retrieveCAMetalDrawable.latest ) * 1000000.0;
+			// SRS - When not capturing, calculate encoding time in microseconds, based on MoltenVK's native millisecond statistics
+			mvkEncodeTime += Max( 0.0, mvkPerfStats.queue.commandBufferEncoding.latest - mvkPerfStats.queue.retrieveCAMetalDrawable.latest ) * 1000.0;
 
 #if MVK_VERSION >= MVK_MAKE_VERSION( 1, 2, 9 ) && USE_OPTICK
 			if( optickCapturing )
 			{
+				// SRS - When capturing, calculate time using Optick ticks, converting from MoltenVK's native millisecond statistics
+				static const double opticksPerMsec = Optick::GetHighPrecisionFrequency() / 1000.0;
+
 				// SRS - create custom Optick event that displays MoltenVK's command buffer submit waiting time
 				OPTICK_STORAGE_EVENT( mvkSubmitEventStorage, mvkSubmitEventDesc, mvkPreviousSubmitTime, mvkPreviousSubmitTime + mvkPreviousSubmitWaitTime );
 				OPTICK_STORAGE_TAG( mvkSubmitEventStorage, mvkPreviousSubmitTime + mvkPreviousSubmitWaitTime / 2, "Frame", idLib::frameNumber - 2 );
@@ -1689,13 +1694,13 @@ void DeviceManager_VK::Present()
 				int32_t frameNumberTag = idLib::frameNumber - 2;
 				if( r_mvkSynchronousQueueSubmits.GetBool() )
 				{
-					mvkAcquireStartTime = mvkLatestSubmitTime + int64_t( mvkPerfStats.queue.waitSubmitCommandBuffers.latest * 1000000.0 );
+					mvkAcquireStartTime = mvkLatestSubmitTime + int64_t( mvkPerfStats.queue.waitSubmitCommandBuffers.latest * opticksPerMsec );
 					frameNumberTag = idLib::frameNumber - 1;
 				}
 
 				// SRS - select latest acquire time if hashes match and we didn't retrieve a new image or if running synchronous, otherwise select previous
 				double mvkLatestAcquireHash = mvkPerfStats.queue.retrieveCAMetalDrawable.latest + mvkPerfStats.queue.retrieveCAMetalDrawable.previous;
-				int64_t mvkAcquireWaitTime = ( mvkLatestAcquireHash == mvkPreviousAcquireHash || r_mvkSynchronousQueueSubmits.GetBool() || r_swapInterval.GetInteger() > 0 ? mvkPerfStats.queue.retrieveCAMetalDrawable.latest : mvkPerfStats.queue.retrieveCAMetalDrawable.previous ) * 1000000.0;
+				int64_t mvkAcquireWaitTime = ( mvkLatestAcquireHash == mvkPreviousAcquireHash || r_mvkSynchronousQueueSubmits.GetBool() || r_swapInterval.GetInteger() > 0 ? mvkPerfStats.queue.retrieveCAMetalDrawable.latest : mvkPerfStats.queue.retrieveCAMetalDrawable.previous ) * opticksPerMsec;
 
 				// SRS - create custom Optick event that displays MoltenVK's image acquire waiting time
 				OPTICK_STORAGE_EVENT( mvkAcquireEventStorage, mvkAcquireEventDesc, mvkAcquireStartTime, mvkAcquireStartTime + mvkAcquireWaitTime );
@@ -1703,31 +1708,32 @@ void DeviceManager_VK::Present()
 
 				// SRS - when Optick is active, use max of MoltenVK's latest/previous encoding time to select game command buffer vs. Optick's command buffer
 				int64_t mvkEncodeStartTime = mvkAcquireStartTime + mvkAcquireWaitTime;
-				mvkEncodeTime = Max( mvkPerfStats.queue.commandBufferEncoding.latest, mvkPerfStats.queue.commandBufferEncoding.previous ) * 1000000.0;
-				// SRS - adjust encoding time to remove interval waiting for next available image, subtracting latest acquire time if running synchronous
-				if( mvkEncodeTime > mvkPerfStats.queue.retrieveCAMetalDrawable.latest * 1000000.0 && ( mvkPerfStats.queue.retrieveCAMetalDrawable.latest > mvkPerfStats.queue.retrieveCAMetalDrawable.previous || r_mvkSynchronousQueueSubmits.GetBool() || r_swapInterval.GetInteger() > 0 ) )
+				int64_t mvkLatestEncodeTime = Max( mvkPerfStats.queue.commandBufferEncoding.latest, mvkPerfStats.queue.commandBufferEncoding.previous ) * opticksPerMsec;
+				// SRS - adjust encoding time to remove interval waiting for next available image, and select latest encoding time if running synchronous
+				if( mvkLatestEncodeTime > mvkPerfStats.queue.retrieveCAMetalDrawable.latest * opticksPerMsec && ( mvkPerfStats.queue.retrieveCAMetalDrawable.latest > mvkPerfStats.queue.retrieveCAMetalDrawable.previous || r_mvkSynchronousQueueSubmits.GetBool() || r_swapInterval.GetInteger() > 0 ) )
 				{
-					mvkEncodeTime -= mvkPerfStats.queue.retrieveCAMetalDrawable.latest * 1000000.0;
+					mvkLatestEncodeTime -= mvkPerfStats.queue.retrieveCAMetalDrawable.latest * opticksPerMsec;
 				}
-				else if( mvkEncodeTime > mvkPerfStats.queue.retrieveCAMetalDrawable.previous * 1000000.0 && mvkPerfStats.queue.retrieveCAMetalDrawable.latest > mvkPerfStats.queue.retrieveCAMetalDrawable.previous )
-				{
-					mvkEncodeTime -= mvkPerfStats.queue.retrieveCAMetalDrawable.previous * 1000000.0;
-				}
+				mvkEncodeTime = r_mvkSynchronousQueueSubmits.GetBool() || r_swapInterval.GetInteger() > 0 ? mvkLatestEncodeTime : mvkPreviousEncodeTime;
 
 				// SRS - create custom Optick event that displays MoltenVK's Vulkan-to-Metal encoding time
 				OPTICK_STORAGE_EVENT( mvkEncodeEventStorage, mvkEncodeEventDesc, mvkEncodeStartTime, mvkEncodeStartTime + mvkEncodeTime );
 				OPTICK_STORAGE_TAG( mvkEncodeEventStorage, mvkEncodeStartTime + mvkEncodeTime / 2, "Frame", frameNumberTag );
 
 				// SRS - when Optick is active, use min of MoltenVK's latest/previous submit wait time to select game command buffer vs. Optick's command buffer
-				mvkPreviousSubmitWaitTime = Min( mvkPerfStats.queue.waitSubmitCommandBuffers.latest, mvkPerfStats.queue.waitSubmitCommandBuffers.previous ) * 1000000.0;
+				mvkPreviousSubmitWaitTime = Min( mvkPerfStats.queue.waitSubmitCommandBuffers.latest, mvkPerfStats.queue.waitSubmitCommandBuffers.previous ) * opticksPerMsec;
 				if( mvkLatestSubmitTime + mvkPreviousSubmitWaitTime < mvkEncodeStartTime + mvkEncodeTime )
 				{
-					mvkPreviousSubmitWaitTime = Max( mvkPerfStats.queue.waitSubmitCommandBuffers.latest, mvkPerfStats.queue.waitSubmitCommandBuffers.previous ) * 1000000.0;
+					mvkPreviousSubmitWaitTime = Max( mvkPerfStats.queue.waitSubmitCommandBuffers.latest, mvkPerfStats.queue.waitSubmitCommandBuffers.previous ) * opticksPerMsec;
 				}
 				mvkPreviousAcquireHash = mvkLatestAcquireHash;
+				mvkPreviousEncodeTime = mvkLatestEncodeTime;
+
+				// SRS - Convert encoding time from Optick ticks back to microseconds before setting value for statistics overlay HUD
+				mvkEncodeTime = mvkEncodeTime * 1000 / opticksPerMsec;
 			}
 #endif
-			commonLocal.SetRendererMvkEncodeMicroseconds( mvkEncodeTime / 1000 );
+			commonLocal.SetRendererMvkEncodeMicroseconds( mvkEncodeTime );
 			mvkEncodeTime = 0;
 			mvkPreviousEncodeHash = mvkPerfStats.queue.commandBufferEncoding.latest + mvkPerfStats.queue.commandBufferEncoding.previous;
 		}
@@ -1749,7 +1755,7 @@ void DeviceManager_VK::AccumulateEncodeTime()
 			double mvkLatestEncodeHash = mvkPerfStats.queue.commandBufferEncoding.latest + mvkPerfStats.queue.commandBufferEncoding.previous;
 			if( mvkLatestEncodeHash != mvkPreviousEncodeHash )
 			{
-				mvkEncodeTime += Max( 0.0, mvkPerfStats.queue.commandBufferEncoding.latest - mvkPerfStats.queue.retrieveCAMetalDrawable.latest ) * 1000000.0;;
+				mvkEncodeTime += Max( 0.0, mvkPerfStats.queue.commandBufferEncoding.latest - mvkPerfStats.queue.retrieveCAMetalDrawable.latest ) * 1000.0;
 				mvkPreviousEncodeHash = mvkLatestEncodeHash;
 			}
 		}
