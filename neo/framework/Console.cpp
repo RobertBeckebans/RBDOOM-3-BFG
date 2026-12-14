@@ -226,6 +226,7 @@ float idConsoleLocal::DrawFPS( float y )
 	extern idCVar r_swapInterval;
 
 	static float previousTimes[FPS_FRAMES];
+	static float previousLatency[FPS_FRAMES] = {};
 	static float previousCpuUsage[FPS_FRAMES] = {};
 	static float previousGpuUsage[FPS_FRAMES] = {};
 	static float previousTimesNormalized[FPS_FRAMES_HISTORY];
@@ -242,12 +243,14 @@ float idConsoleLocal::DrawFPS( float y )
 	previous = t;
 
 	int fps = 0;
+	float latency = 0.0;
 	float cpuUsage = 0.0;
 	float gpuUsage = 0.0;
 
 	const float milliSecondsPerFrame = 1000.0f / com_engineHz_latched;
 
 	previousTimes[index % FPS_FRAMES] = frameTime;
+	previousLatency[index % FPS_FRAMES] = commonLocal.GetRendererLatencyMicroseconds() / 1000.0;
 	previousTimesNormalized[index % FPS_FRAMES_HISTORY] = frameTime / milliSecondsPerFrame;
 	valuesOffset = ( valuesOffset + 1 ) % FPS_FRAMES_HISTORY;
 	index++;
@@ -258,6 +261,7 @@ float idConsoleLocal::DrawFPS( float y )
 		for( int i = 0 ; i < FPS_FRAMES ; i++ )
 		{
 			total += previousTimes[i];
+			latency += previousLatency[i];
 			cpuUsage += previousCpuUsage[i];
 			gpuUsage += previousGpuUsage[i];
 		}
@@ -267,6 +271,7 @@ float idConsoleLocal::DrawFPS( float y )
 		}
 		fps = 1000000 * FPS_FRAMES / total;
 		fps = ( fps + 500 ) / 1000;
+		latency /= FPS_FRAMES;
 		cpuUsage /= FPS_FRAMES;
 		gpuUsage /= FPS_FRAMES;
 
@@ -534,7 +539,11 @@ float idConsoleLocal::DrawFPS( float y )
 		}
 		else
 		{
+#if USE_OPTICK
+			ImGui::TextColored( fps < maxFPS ? colorRed : colorYellow, "Average FPS %3i, Latency (latched): %3.0f ms", fps, latency );
+#else
 			ImGui::TextColored( fps < maxFPS ? colorRed : colorYellow, "Average FPS %i", fps );
+#endif
 		}
 
 		ImGui::Spacing();
