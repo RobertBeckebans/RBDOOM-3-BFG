@@ -6006,7 +6006,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		renderLog.OpenBlock( "Render_ToneMapPass", colorBlue );
 
 		ToneMappingParameters parms;
-		if( R_UseTemporalAA() )
+		// TemporalAAPass skips subviews, so the resolved image belongs to another view.
+		if( R_UseTemporalAA() && !_viewDef->isSubview )
 		{
 			toneMapPass->SimpleRender( commandList, parms, viewDef, globalImages->taaResolvedImage->GetTextureHandle(), globalFramebuffers.ldrFBO->GetApiObject() );
 		}
@@ -6342,6 +6343,27 @@ void idRenderBackend::CopyRender( const void* data )
 	}
 	OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
 	OPTICK_GPU_EVENT( "CopyRender" );
+
+	if( cmd->isRemoteView )
+	{
+		BlitParameters blit;
+		blit.sourceTexture = globalImages->ldrImage->GetTextureHandle();
+		const auto& desc = blit.sourceTexture->getDesc();
+		if( cmd->x < 0 || cmd->y < 0 || cmd->x + cmd->imageWidth > desc.width || cmd->y + cmd->imageHeight > desc.height )
+		{
+			return;
+		}
+
+		// Monitor materials expect a vertically flipped copy of the cropped view.
+		const float invWidth = 1.0f / desc.width;
+		const float invHeight = 1.0f / desc.height;
+		blit.sourceBox.Set( cmd->x * invWidth, ( cmd->y + cmd->imageHeight ) * invHeight,
+							 cmd->imageWidth * invWidth, -cmd->imageHeight * invHeight );
+		blit.targetFramebuffer = cmd->image->GetRemoteViewFramebuffer( cmd->imageWidth, cmd->imageHeight );
+		blit.sampler = BlitSampler::Point;
+		commonPasses.BlitTexture( commandList, blit, &bindingCache );
+		return;
+	}
 
 	renderLog.OpenBlock( "***************** RB_CopyRender *****************" );
 

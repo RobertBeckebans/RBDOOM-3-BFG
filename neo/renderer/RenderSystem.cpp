@@ -945,7 +945,12 @@ void idRenderSystemLocal::CaptureRenderToImage( const char* imageName, bool clea
 		image = globalImages->AllocImage( imageName );
 	}
 
-	idScreenRect& rc = renderCrops[currentRenderCrop];
+	QueueImageCapture( image, clearColorAfterCopy, false );
+}
+
+void idRenderSystemLocal::QueueImageCapture( idImage* image, bool clearColorAfterCopy, bool isRemoteView )
+{
+	const idScreenRect& rc = renderCrops[currentRenderCrop];
 
 	copyRenderCommand_t* cmd = ( copyRenderCommand_t* )R_GetCommandBuffer( sizeof( *cmd ) );
 	cmd->commandId = RC_COPY_RENDER;
@@ -955,8 +960,7 @@ void idRenderSystemLocal::CaptureRenderToImage( const char* imageName, bool clea
 	cmd->imageHeight = rc.GetHeight();
 	cmd->image = image;
 	cmd->clearColorAfterCopy = clearColorAfterCopy;
-
-	guiModel->Clear();
+	cmd->isRemoteView = isRemoteView;
 }
 
 

@@ -401,8 +401,12 @@ static void R_RemoteRender( const drawSurf_t* surf, textureStage_t* stage )
 		return;
 	}
 
-	int stageWidth = stage->width;
-	int stageHeight = stage->height;
+	const int stageWidth = Min<int>( stage->width, tr.viewDef->viewport.GetWidth() );
+	const int stageHeight = Min<int>( stage->height, tr.viewDef->viewport.GetHeight() );
+	if( stageWidth < 1 || stageHeight < 1 )
+	{
+		return;
+	}
 
 	// copy the viewport size from the original
 	viewDef_t* parms = ( viewDef_t* )R_FrameAlloc( sizeof( *parms ) );
@@ -436,7 +440,8 @@ static void R_RemoteRender( const drawSurf_t* surf, textureStage_t* stage )
 		stage->image = globalImages->scratchImage;
 	}
 
-	tr.CaptureRenderToImage( stage->image->GetName(), true );
+	// Write directly to the texture sampled by the remoteRenderMap stage.
+	tr.QueueImageCapture( stage->image, false, true );
 	tr.UnCrop();
 }
 
