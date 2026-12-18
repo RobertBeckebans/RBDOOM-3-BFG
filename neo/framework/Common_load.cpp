@@ -40,6 +40,7 @@ If you have questions concerning this license or the applicable additional terms
 
 idCVar com_wipeSeconds( "com_wipeSeconds", "1", CVAR_SYSTEM, "" );
 idCVar com_disableAutoSaves( "com_disableAutoSaves", "0", CVAR_SYSTEM | CVAR_BOOL, "" );
+idCVar com_fastReload( "com_fastReload", "1", CVAR_SYSTEM | CVAR_BOOL, "Reuse level images on same-map single-player save restores" );
 idCVar com_disableAllSaves( "com_disableAllSaves", "0", CVAR_SYSTEM | CVAR_BOOL, "" );
 
 
@@ -440,9 +441,12 @@ void idCommonLocal::ExecuteMapChange()
 	soundSystem->SetPlayingSoundWorld( menuSoundWorld );
 	soundSystem->Render();
 
-	// extract the map name from serverinfo
-	currentMapName = matchParameters.mapName;
-	currentMapName.StripFileExtension();
+	// Compare the normalized paths before UnloadMap clears the active game.
+	idStr nextMapName = matchParameters.mapName;
+	nextMapName.StripFileExtension();
+	const bool retainLevelImages = com_fastReload.GetBool() && mapSpawned && mapSpawnData.savegameFile != NULL &&
+								   !IsMultiplayer() && !currentMapName.IsEmpty() && currentMapName == nextMapName;
+	currentMapName = nextMapName;
 
 	idStrStatic< MAX_OSPATH > fullMapName = "maps/";
 	fullMapName += currentMapName;
@@ -472,7 +476,7 @@ void idCommonLocal::ExecuteMapChange()
 	// Free media from previous level and
 	// note which media we are going to need to load
 	sm = Sys_Milliseconds();
-	renderSystem->BeginLevelLoad();
+	renderSystem->BeginLevelLoad( retainLevelImages );
 	soundSystem->BeginLevelLoad();
 	declManager->BeginLevelLoad();
 	uiManager->BeginLevelLoad();
