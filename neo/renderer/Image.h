@@ -565,7 +565,7 @@ public:
 	void				ReloadImages( bool all, nvrhi::ICommandList* commandList );
 
 	// Called only by renderSystem::BeginLevelLoad
-	void				BeginLevelLoad();
+	void				BeginLevelLoad( bool retainLevelImages = false );
 
 	// Called only by renderSystem::EndLevelLoad
 	void				EndLevelLoad();

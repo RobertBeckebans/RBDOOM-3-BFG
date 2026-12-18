@@ -2386,12 +2386,12 @@ void idRenderSystemLocal::ResetGuiModels()
 idRenderSystemLocal::BeginLevelLoad
 ========================
 */
-void idRenderSystemLocal::BeginLevelLoad()
+void idRenderSystemLocal::BeginLevelLoad( bool retainLevelImages )
 {
 	// clear binding sets for previous level images and light data #676
 	backEnd.ClearCaches();
 
-	globalImages->BeginLevelLoad();
+	globalImages->BeginLevelLoad( retainLevelImages );
 	renderModelManager->BeginLevelLoad();
 
 	// Re-Initialize the Default Materials if needed.

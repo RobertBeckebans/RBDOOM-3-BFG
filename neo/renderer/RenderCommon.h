@@ -901,7 +901,7 @@ public:
 	virtual float			GetPhysicalScreenWidthInCentimeters() const;
 	virtual idRenderWorld* 	AllocRenderWorld();
 	virtual void			FreeRenderWorld( idRenderWorld* rw );
-	virtual void			BeginLevelLoad();
+	virtual void			BeginLevelLoad( bool retainLevelImages = false );
 	virtual void			EndLevelLoad();
 	virtual void			LoadLevelImages();
 	virtual void			Preload( const idPreloadManifest& manifest, const char* mapName );

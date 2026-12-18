@@ -32,6 +32,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Unzip.h"
 
+#if defined( __APPLE__ ) || defined( __linux__ )
+#include <errno.h>
+#include <dirent.h>
+#endif
+
 #if !defined( TYPEINFOPROJECT ) && !defined( DMAP  )
 	#include "Zip.h"
 #endif
@@ -493,6 +498,61 @@ int idFileSystemLocal::GetFileLength( const char* relativePath )
 	return len;
 }
 
+#if defined( __APPLE__ ) || defined( __linux__ )
+// Exact opens take priority. Only the last component is case-insensitive,
+// matching the original ListOSFiles fallback without querying every sibling.
+static FILE* OpenCaseVariant( const char* path, bool debug )
+{
+	const char* leaf = strrchr( path, '/' );
+	if( !leaf || !leaf[1] )
+	{
+		return NULL;
+	}
+
+	idStr directory( path, 0, static_cast<int>( leaf - path + 1 ) );
+#ifdef _PC_CASE_SENSITIVE
+	// Query the containing directory, since mods can live on other volumes.
+	// If the filesystem already matched case, a second search cannot help.
+	errno = 0;
+	const long sensitive = pathconf( directory.c_str(), _PC_CASE_SENSITIVE );
+	if( sensitive == 0 || ( sensitive == -1 && errno == ENOENT ) )
+	{
+		return NULL;
+	}
+#endif
+	DIR* entries = opendir( directory.c_str() );
+	if( !entries )
+	{
+		return NULL;
+	}
+
+	FILE* result = NULL;
+	while( dirent* entry = readdir( entries ) )
+	{
+		if( idStr::Icmp( entry->d_name, leaf + 1 ) != 0 )
+		{
+			continue;
+		}
+		const idStr candidate = directory + entry->d_name;
+		struct stat info;
+		if( stat( candidate.c_str(), &info ) == 0 && S_ISREG( info.st_mode ) )
+		{
+			result = fopen( candidate.c_str(), "rb" );
+			if( result )
+			{
+				if( debug )
+				{
+					common->Printf( "idFileSystemLocal::OpenFileRead: changed %s to %s\n", path, candidate.c_str() );
+				}
+				break;
+			}
+		}
+	}
+	closedir( entries );
+	return result;
+}
+#endif
+
 /*
 ================
 idFileSystemLocal::OpenOSFile
@@ -551,7 +611,14 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 #ifndef WIN32
 	// some systems will let you fopen a directory
 	struct stat buf;
-	if( stat( fileName, &buf ) != -1 && !S_ISREG( buf.st_mode ) )
+	const int status = stat( fileName, &buf );
+#if defined( __APPLE__ ) || defined( __linux__ )
+	if( status == -1 && errno == ENOENT && mode == FS_READ )
+	{
+		return OpenCaseVariant( fileName, fs_debug.GetInteger() != 0 );
+	}
+#endif
+	if( status != -1 && !S_ISREG( buf.st_mode ) )
 	{
 		return NULL;
 	}
@@ -653,6 +720,14 @@ int idFileSystemLocal::DirectFileLength( idFileHandle o )
 #if defined(_WIN32)
 	return GetFileSize( o, NULL );
 #else
+#if defined( __APPLE__ ) || defined( __linux__ )
+	// Seeking can read file data even when the caller only needs metadata.
+	struct stat info;
+	if( fstat( fileno( o ), &info ) == 0 && S_ISREG( info.st_mode ) )
+	{
+		return static_cast<int>( info.st_size );
+	}
+#endif
 	int		pos;
 	int		end;
 

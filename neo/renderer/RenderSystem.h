@@ -280,7 +280,7 @@ public:
 	// registered before rendering any frames to prevent disk hits,
 	// but they can still be registered at a later time
 	// if necessary.
-	virtual void			BeginLevelLoad() = 0;
+	virtual void			BeginLevelLoad( bool retainLevelImages = false ) = 0;
 	virtual void			EndLevelLoad() = 0;
 	virtual void			Preload( const idPreloadManifest& manifest, const char* mapName ) = 0;
 	virtual void			LoadLevelImages() = 0;
