@@ -360,6 +360,7 @@ public:
 	// Deletes the texture object, but leaves the structure so it can be reloaded
 	// or resized.
 	void		PurgeImage();
+	nvrhi::IFramebuffer* GetRemoteViewFramebuffer( int width, int height );
 
 	// z is 0 for 2D textures, 0 - 5 for cube maps, and 0 - uploadDepth for 3D textures. Only
 	// one plane at a time of 3D textures can be uploaded. The data is assumed to be correct for
@@ -490,6 +491,7 @@ private:
 	static const uint32 TEXTURE_NOT_LOADED = 0xFFFFFFFF;
 
 	nvrhi::TextureHandle	texture;
+	nvrhi::FramebufferHandle remoteViewFramebuffer;
 	nvrhi::SamplerHandle	sampler;
 	nvrhi::SamplerDesc		samplerDesc;
 

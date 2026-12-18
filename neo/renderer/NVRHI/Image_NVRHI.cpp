@@ -636,6 +636,7 @@ idImage::PurgeImage
 */
 void idImage::PurgeImage()
 {
+	remoteViewFramebuffer.Reset();
 	texture.Reset();
 
 #if defined( USE_AMD_ALLOCATOR )
@@ -652,6 +653,26 @@ void idImage::PurgeImage()
 	sampler.Reset();
 	isLoaded = false;
 	defaulted = false;
+}
+
+// A remoteRenderMap can start out as a compressed placeholder. Replace its
+// storage once and reuse the render target until the image is purged or resized.
+nvrhi::IFramebuffer* idImage::GetRemoteViewFramebuffer( int width, int height )
+{
+	if( !remoteViewFramebuffer || opts.width != width || opts.height != height )
+	{
+		idImageOpts target;
+		target.textureType = DTT_2D;
+		target.format = FMT_RGBA8;
+		target.width = width;
+		target.height = height;
+		target.numLevels = 1;
+		target.isRenderTarget = true;
+		AllocImage( target, TF_LINEAR, TR_CLAMP );
+		remoteViewFramebuffer = deviceManager->GetDevice()->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( texture ) );
+		isLoaded = true;
+	}
+	return remoteViewFramebuffer;
 }
 
 /*

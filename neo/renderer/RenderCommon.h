@@ -700,6 +700,7 @@ struct copyRenderCommand_t
 	idImage*				image;
 	int					cubeFace;					// when copying to a cubeMap
 	bool				clearColorAfterCopy;
+	bool				isRemoteView;
 };
 
 struct postProcessCommand_t
@@ -943,6 +944,7 @@ public:
 	virtual void			CropRenderSize( int width, int height );
 	virtual void            CropRenderSize( int x, int y, int width, int height, bool topLeftAncor );
 	virtual void			CaptureRenderToImage( const char* imageName, bool clearColorAfterCopy = false );
+	void					QueueImageCapture( idImage* image, bool clearColorAfterCopy, bool isRemoteView );
 	virtual void			UnCrop();
 	virtual bool			UploadImage( const char* imageName, const byte* data, int width, int height );
 
