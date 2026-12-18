@@ -937,7 +937,16 @@ void idCommonLocal::LoadPacifierBinarizeProgressIncrement( int step )
 
 	if( loadPacifierBinarizeProgressTotal > 0 )
 	{
-		LoadPacifierBinarizeProgress( ( float )loadPacifierBinarizeProgressCurrent / loadPacifierBinarizeProgressTotal );
+		// Scalar DXT reports one 4x4 block at a time. Avoid reading the clock
+		// for every block, but still report the last partial batch.
+		const int pixelsPerBatch = 4096;
+		const int current = loadPacifierBinarizeProgressCurrent;
+		const int previous = current - step;
+		if( previous / pixelsPerBatch != current / pixelsPerBatch ||
+			( previous < loadPacifierBinarizeProgressTotal && current >= loadPacifierBinarizeProgressTotal ) )
+		{
+			LoadPacifierBinarizeProgress( ( float )current / loadPacifierBinarizeProgressTotal );
+		}
 	}
 }
 
