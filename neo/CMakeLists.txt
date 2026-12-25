@@ -103,22 +103,21 @@ if(FFMPEG AND BINKDEC)
 	message(FATAL_ERROR "Only one of FFMPEG and BINKDEC (or neither) can be enabled at a time")
 endif()
 
+get_property(IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+
 if(UNIX)
 	set(OPENAL ON)
 	set(USE_DX12 OFF)
 	set(USE_VULKAN ON)
 	
     # SRS - Disable precompiled headers when cross-compiling on OSX, e.g. when creating universal binaries
-    #     - Also disable precompiled headers when using the Ninja Multi-Config generator on linux or macOS
     if((CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64" AND CMAKE_OSX_ARCHITECTURES MATCHES "arm64" ) OR
-       (CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64"  AND CMAKE_OSX_ARCHITECTURES MATCHES "x86_64") OR
-       (CMAKE_GENERATOR MATCHES "Ninja Multi-Config"))
+       (CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64"  AND CMAKE_OSX_ARCHITECTURES MATCHES "x86_64"))
         set(USE_PRECOMPILED_HEADERS OFF)
     endif()
     
 	# SRS - For single-config dev builds, define NO_MULTI_CONFIG to search for basepath up 1 dir level vs 2
-    if((CMAKE_GENERATOR MATCHES "Makefiles") OR
-       (CMAKE_GENERATOR MATCHES "Ninja" AND NOT CMAKE_GENERATOR MATCHES "Multi-Config"))
+    if(NOT IS_MULTI_CONFIG AND NOT CMAKE_CONFIGURATION_TYPES)
 		add_definitions(-DNO_MULTI_CONFIG)
     endif()
 endif()
@@ -135,7 +134,20 @@ elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif ()
 
 if(NOT MSVC)
-	message(STATUS CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE})
+	# SRS - Only emit build type message if using a single-config generator, otherwise chosen at build time
+    if(NOT IS_MULTI_CONFIG AND NOT CMAKE_CONFIGURATION_TYPES)
+		if(NOT CMAKE_BUILD_TYPE)
+			set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
+			message(STATUS "CMAKE_BUILD_TYPE not specified, using default: ${CMAKE_BUILD_TYPE}")
+		else()
+			message(STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
+		endif()
+    endif()
+
+    # SRS - Also disable pch if gcc/clang and cmake < 3.9 since separate_arguments(NATIVE_COMMAND) is used
+	if(CMAKE_VERSION VERSION_LESS "3.9")
+        set(USE_PRECOMPILED_HEADERS OFF)
+	endif()
 endif()
 
 if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -1339,8 +1351,7 @@ else()
 		endforeach()
 
 		# precompiled magic for GCC/clang, adapted from https://gist.github.com/573926
-		STRING(TOUPPER "CMAKE_CXX_FLAGS_${CMAKE_BUILD_TYPE}" _flags_var_name)
-		SET(_compiler_FLAGS "${${_flags_var_name}} -std=c++${CMAKE_CXX_STANDARD}")
+		SET(_compiler_FLAGS "-std=c++${CMAKE_CXX_STANDARD}")
 		GET_DIRECTORY_PROPERTY(_directory_flags INCLUDE_DIRECTORIES)
 		FOREACH(item ${_directory_flags})
 			LIST(APPEND _compiler_FLAGS " -I${item}")
@@ -1361,10 +1372,22 @@ else()
 			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=0)
 		endif()
 
+		# SRS - add support for post cmake configure changes to pch build configuration
+		separate_arguments(CXX_FLAGS_DEBUG NATIVE_COMMAND "${CMAKE_CXX_FLAGS_DEBUG}")
+		separate_arguments(CXX_FLAGS_RELEASE NATIVE_COMMAND "${CMAKE_CXX_FLAGS_RELEASE}")
+		separate_arguments(CXX_FLAGS_RELWITHDEBINFO NATIVE_COMMAND "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+		separate_arguments(CXX_FLAGS_MINSIZEREL NATIVE_COMMAND "${CMAKE_CXX_FLAGS_MINSIZEREL}")
+
 		add_custom_target(precomp_header_rbdoom3bfg ALL
-				COMMAND ${CMAKE_CXX_COMPILER} ${_compiler_FLAGS} -x c++-header idlib/precompiled.h -o idlib/precompiled.h.gch
+				COMMAND ${CMAKE_CXX_COMPILER}
+		        "$<$<CONFIG:Debug>:${CXX_FLAGS_DEBUG}>"
+				"$<$<CONFIG:Release>:${CXX_FLAGS_RELEASE}>"
+				"$<$<CONFIG:RelWithDebInfo>:${CXX_FLAGS_RELWITHDEBINFO}>"
+				"$<$<CONFIG:MinSizeRel>:${CXX_FLAGS_MINSIZEREL}>"
+				${_compiler_FLAGS} -x c++-header idlib/precompiled.h -o idlib/precompiled.h.gch
 				WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-				COMMENT "Creating idlib/precompiled.h.gch for ${APP_NAME}"
+				COMMENT "Creating idlib/precompiled.h.gch for ${APP_NAME} with build configuration: $<CONFIG>"
+				COMMAND_EXPAND_LISTS
 				)
 
 		# make sure this is run after creating idlib

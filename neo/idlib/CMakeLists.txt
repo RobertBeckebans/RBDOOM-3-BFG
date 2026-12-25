@@ -115,8 +115,7 @@ else()
 		endforeach()
 
 		# precompiled magic for GCC/clang, adapted from https://gist.github.com/573926
-		STRING(TOUPPER "CMAKE_CXX_FLAGS_${CMAKE_BUILD_TYPE}" _flags_var_name)
-		SET(_compiler_FLAGS "${${_flags_var_name}} -std=c++${CMAKE_CXX_STANDARD}")
+		SET(_compiler_FLAGS "-std=c++${CMAKE_CXX_STANDARD}")
 		GET_DIRECTORY_PROPERTY(_directory_flags INCLUDE_DIRECTORIES)
 		FOREACH(item ${_directory_flags})
 			LIST(APPEND _compiler_FLAGS " -I${item}")
@@ -137,10 +136,22 @@ else()
 			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=0)
 		endif()
 
+		# SRS - add support for post cmake configure changes to pch build configuration
+		separate_arguments(CXX_FLAGS_DEBUG NATIVE_COMMAND "${CMAKE_CXX_FLAGS_DEBUG}")
+		separate_arguments(CXX_FLAGS_RELEASE NATIVE_COMMAND "${CMAKE_CXX_FLAGS_RELEASE}")
+		separate_arguments(CXX_FLAGS_RELWITHDEBINFO NATIVE_COMMAND "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+		separate_arguments(CXX_FLAGS_MINSIZEREL NATIVE_COMMAND "${CMAKE_CXX_FLAGS_MINSIZEREL}")
+
 		add_custom_target(precomp_header_idlib ALL
-						COMMAND ${CMAKE_CXX_COMPILER} ${_compiler_FLAGS} -x c++-header precompiled.h -o precompiled.h.gch
+						COMMAND ${CMAKE_CXX_COMPILER}
+						"$<$<CONFIG:Debug>:${CXX_FLAGS_DEBUG}>"
+						"$<$<CONFIG:Release>:${CXX_FLAGS_RELEASE}>"
+						"$<$<CONFIG:RelWithDebInfo>:${CXX_FLAGS_RELWITHDEBINFO}>"
+						"$<$<CONFIG:MinSizeRel>:${CXX_FLAGS_MINSIZEREL}>"
+						${_compiler_FLAGS} -x c++-header precompiled.h -o precompiled.h.gch
 						WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-						COMMENT "Creating idlib/precompiled.h.gch for idlib"
+						COMMENT "Creating idlib/precompiled.h.gch for idlib with build configuration: $<CONFIG>"
+						COMMAND_EXPAND_LISTS
 						)
 	endif()
 	
