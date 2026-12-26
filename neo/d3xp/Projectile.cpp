@@ -1989,8 +1989,11 @@ void idGuidedProjectile::Launch( const idVec3& start, const idVec3& dir, const i
 		{
 			trace_t tr;
 			idPlayer* player = static_cast<idPlayer*>( owner.GetEntity() );
-			idVec3 start = player->GetEyePosition();
-			idVec3 end = start + player->viewAxis[0] * 1000.0f;
+			// The Soul Cube targets the crosshair, including when looking up or down.
+			const bool soulCube = IsType( idSoulCubeMissile::Type );
+			const idVec3 start = soulCube ? player->firstPersonViewOrigin : player->GetEyePosition();
+			const idVec3& forward = soulCube ? player->firstPersonViewAxis[0] : player->viewAxis[0];
+			const idVec3 end = start + forward * 1000.0f;
 			gameLocal.clip.TracePoint( tr, start, end, MASK_SHOT_RENDERMODEL | CONTENTS_BODY, owner.GetEntity() );
 			if( tr.fraction < 1.0f )
 			{
