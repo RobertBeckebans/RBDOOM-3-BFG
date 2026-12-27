@@ -137,7 +137,8 @@ if(NOT MSVC)
 	# SRS - Only emit build type message if using a single-config generator, otherwise chosen at build time
     if(NOT IS_MULTI_CONFIG AND NOT CMAKE_CONFIGURATION_TYPES)
 		if(NOT CMAKE_BUILD_TYPE)
-			set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
+			# Build type must be specified for single-config generators, so set to default of RelWithDebInfo
+			set(CMAKE_BUILD_TYPE "RelWithDebInfo" CACHE STRING "Build type" FORCE)
 			message(STATUS "CMAKE_BUILD_TYPE not specified, using default: ${CMAKE_BUILD_TYPE}")
 		else()
 			message(STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
@@ -1346,7 +1347,7 @@ else()
 			set_source_files_properties(
 				${src_file}
 				PROPERTIES
-				COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/idlib/precompiled.h"
+				COMPILE_FLAGS "-include \"${CMAKE_CURRENT_SOURCE_DIR}/idlib/precompiled.h\""
 				)
 		endforeach()
 
@@ -1354,12 +1355,11 @@ else()
 		SET(_compiler_FLAGS "-std=c++${CMAKE_CXX_STANDARD}")
 		GET_DIRECTORY_PROPERTY(_directory_flags INCLUDE_DIRECTORIES)
 		FOREACH(item ${_directory_flags})
-			LIST(APPEND _compiler_FLAGS " -I${item}")
+			LIST(APPEND _compiler_FLAGS "-I${item}")
 		ENDFOREACH(item)
 
 		GET_DIRECTORY_PROPERTY(_directory_flags COMPILE_OPTIONS)
 		LIST(APPEND _compiler_FLAGS ${_directory_flags})
-		SEPARATE_ARGUMENTS(_compiler_FLAGS)
 
 		GET_DIRECTORY_PROPERTY(_directory_flags COMPILE_DEFINITIONS)
 		FOREACH(item ${_directory_flags})
@@ -1372,12 +1372,15 @@ else()
 			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=0)
 		endif()
 
-		# SRS - add support for post cmake configure changes to pch build configuration
+		# NOTE from jfmherokiller: SEPARATE_ARGUMENTS() must not affect any -I/-D entries,
+		# since it re-splits the whole flags string on whitespace (e.g. a project
+		# checked out under a directory like ".../DOOM 3 BFG Edition/...").
 		separate_arguments(CXX_FLAGS_DEBUG NATIVE_COMMAND "${CMAKE_CXX_FLAGS_DEBUG}")
 		separate_arguments(CXX_FLAGS_RELEASE NATIVE_COMMAND "${CMAKE_CXX_FLAGS_RELEASE}")
 		separate_arguments(CXX_FLAGS_RELWITHDEBINFO NATIVE_COMMAND "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
 		separate_arguments(CXX_FLAGS_MINSIZEREL NATIVE_COMMAND "${CMAKE_CXX_FLAGS_MINSIZEREL}")
 
+		# SRS - add support for post cmake configure changes to pch build configuration
 		add_custom_target(precomp_header_rbdoom3bfg ALL
 				COMMAND ${CMAKE_CXX_COMPILER}
 		        "$<$<CONFIG:Debug>:${CXX_FLAGS_DEBUG}>"
