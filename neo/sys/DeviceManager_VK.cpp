@@ -39,6 +39,49 @@
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
 
+#if defined( VK_ENABLE_BETA_EXTENSIONS ) && !defined( VK_KHR_portability_subset )
+// SRS - VK_KHR_portability_subset and associated features are removed starting in Vulkan SDK 1.4.370.0 headers,
+//       but are still present in the optional MoltenVK 1.4.2 runtime component. So when undefined in the SDK,
+//       define the extension name and feature structure here and optionally use it if detected in the runtime.
+// Note: Even though the MoltenVK runtime will accept the extension and features, the Vulkan Validation Layer
+//       in SDK >= 1.4.370.0 will not recognize these and may emit error/warning messages that can be ignored.
+#define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"
+namespace vk
+{
+	struct PhysicalDevicePortabilitySubsetFeaturesKHR
+	{
+		StructureType sType = static_cast<StructureType>( 1000163000 );
+		void* pNext = nullptr;
+		Bool32 constantAlphaColorBlendFactors = vk::False;
+		Bool32 events = vk::False;
+		Bool32 imageViewFormatReinterpretation = vk::False;
+		Bool32 imageViewFormatSwizzle = vk::False;
+		Bool32 imageView2DOn3DImage = vk::False;
+		Bool32 multisampleArrayImage = vk::False;
+		Bool32 mutableComparisonSamplers = vk::False;
+		Bool32 pointPolygons = vk::False;
+		Bool32 samplerMipLodBias = vk::False;
+		Bool32 separateStencilMaskRef = vk::False;
+		Bool32 shaderSampleRateInterpolationFunctions = vk::False;
+		Bool32 tessellationIsolines = vk::False;
+		Bool32 tessellationPointMode = vk::False;
+		Bool32 triangleFans = vk::False;
+		Bool32 vertexAttributeAccessBeyondStride = vk::False;
+
+		PhysicalDevicePortabilitySubsetFeaturesKHR& setEvents( Bool32 value ) noexcept
+		{
+			events = value;
+			return *this;
+		}
+		PhysicalDevicePortabilitySubsetFeaturesKHR& setImageViewFormatSwizzle( Bool32 value ) noexcept
+		{
+			imageViewFormatSwizzle = value;
+			return *this;
+		}
+	};
+}
+#endif
+
 #if defined(__APPLE__)
 	#if defined( USE_MoltenVK )
 		// SRS - Needed for using MoltenVK's advanced performance statistics
@@ -254,7 +297,7 @@ private:
 		{ },
 		// device
 		{
-#if defined(__APPLE__) && defined( VK_KHR_portability_subset )
+#if defined(__APPLE__) && defined( VK_ENABLE_BETA_EXTENSIONS )
 			// SRS - This is required for using the MoltenVK portability subset implementation on macOS
 			VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,
 #endif
@@ -787,6 +830,29 @@ bool DeviceManager_VK::pickPhysicalDevice()
 
 	if( !otherGPUs.empty() )
 	{
+#if defined(__APPLE__)
+		// SRS - loop if multiple internal GPUs enumerated, otherwise fall back to GPU 0
+		for( int i = 1; i < otherGPUs.size(); i++ )
+		{
+			vk::PhysicalDeviceDriverProperties driverProperties;
+			vk::PhysicalDeviceProperties2 deviceProperties2;
+			deviceProperties2.pNext = &driverProperties;
+			otherGPUs[i].getProperties2( &deviceProperties2 );
+
+			// SRS - if multiple GPUs/drivers are found for Apple Silicon, give priority
+			//       to MoltenVK for performance reasons.  Can be overridden by defining
+			//       VK_DRIVER_FILES to point to libkosmickrisp_icd.json, or by limiting
+			//       installation to a single driver (i.e. MoltenVK **or** KosmicKrisp).
+			if( getGPUVendor( otherGPUs[i].getProperties().vendorID ) == VENDOR_APPLE &&
+			    driverProperties.driverID == vk::DriverId::eMoltenvk )
+			{
+				glConfig.vendor = VENDOR_APPLE;
+				glConfig.gpuType = GPU_TYPE_OTHER;
+				m_VulkanPhysicalDevice = otherGPUs[i];
+				return true;
+			}
+		}
+#endif
 		glConfig.vendor = getGPUVendor( otherGPUs[0].getProperties().vendorID );
 		glConfig.gpuType = GPU_TYPE_OTHER;
 		m_VulkanPhysicalDevice = otherGPUs[0];
@@ -982,7 +1048,7 @@ bool DeviceManager_VK::createDevice()
 	void* pNext = nullptr;
 
 #define APPEND_EXTENSION(condition, desc) if (condition) { (desc).pNext = pNext; pNext = &(desc); }  // NOLINT(cppcoreguidelines-macro-usage)
-#if defined(__APPLE__) && defined( VK_KHR_portability_subset )
+#if defined(__APPLE__) && defined( VK_ENABLE_BETA_EXTENSIONS )
 	auto portabilityFeatures = vk::PhysicalDevicePortabilitySubsetFeaturesKHR()
 #if USE_OPTICK
 							   .setEvents( true )
@@ -1107,7 +1173,7 @@ bool DeviceManager_VK::createDevice()
 
 #if defined(__APPLE__)
 	// MoltenVK
-	if( IsVulkanDeviceExtensionEnabled( VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME ) )
+	if( driverProperties.driverID == vk::DriverId::eMoltenvk )
 	{
 		// Use custom version conventions for MoltenVK
 		const int ver_major = ( prop.driverVersion ) / 10000;
@@ -1120,7 +1186,7 @@ bool DeviceManager_VK::createDevice()
 							    ver_patch );
 	}
 	// KosmicKrisp
-	else
+	else //if( driverProperties.driverID == vk::DriverId::eMesaKosmickrisp )
 	{
 		// Use Vulkan version conventions for KosmicKrisp
 		version_string.Format( "%s %d.%d.%d",
