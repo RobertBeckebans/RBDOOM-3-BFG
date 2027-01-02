@@ -830,6 +830,29 @@ bool DeviceManager_VK::pickPhysicalDevice()
 
 	if( !otherGPUs.empty() )
 	{
+#if defined(__APPLE__)
+		// SRS - loop if multiple internal GPUs enumerated, otherwise fall back to GPU 0
+		for( int i = 1; i < otherGPUs.size(); i++ )
+		{
+			vk::PhysicalDeviceDriverProperties driverProperties;
+			vk::PhysicalDeviceProperties2 deviceProperties2;
+			deviceProperties2.pNext = &driverProperties;
+			otherGPUs[i].getProperties2( &deviceProperties2 );
+
+			// SRS - if multiple GPUs/drivers are found for Apple Silicon, give priority
+			//       to MoltenVK for performance reasons.  Can be overridden by defining
+			//       VK_DRIVER_FILES to point to libkosmickrisp_icd.json, or by limiting
+			//       installation to a single driver (i.e. MoltenVK **or** KosmicKrisp).
+			if( getGPUVendor( otherGPUs[i].getProperties().vendorID ) == VENDOR_APPLE &&
+			    driverProperties.driverID == vk::DriverId::eMoltenvk )
+			{
+				glConfig.vendor = VENDOR_APPLE;
+				glConfig.gpuType = GPU_TYPE_OTHER;
+				m_VulkanPhysicalDevice = otherGPUs[i];
+				return true;
+			}
+		}
+#endif
 		glConfig.vendor = getGPUVendor( otherGPUs[0].getProperties().vendorID );
 		glConfig.gpuType = GPU_TYPE_OTHER;
 		m_VulkanPhysicalDevice = otherGPUs[0];
